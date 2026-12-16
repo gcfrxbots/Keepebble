@@ -4,11 +4,13 @@
 #include "store.h"
 #include "ui_header.h"
 #include "ui_list.h"
+#include "ui_loading.h"
 #include "ui_picker.h"
 #include "ui_popup.h"
 
 static AppTimer *s_auto_refresh_timer = NULL;
 static bool s_popup_dismissed = false;
+static bool s_awaiting_initial_sync = false;
 static uint16_t s_scheduled_interval_sec = 0xFFFF;
 
 static void auto_refresh_timer_cb(void *context);
@@ -42,8 +44,21 @@ static void auto_refresh_timer_cb(void *context) {
   }
 }
 
+static void on_loading_cancel(void) {
+  s_awaiting_initial_sync = false;
+}
+
 static void on_comm_update(void) {
   reschedule_auto_refresh_timer(false);
+  if (s_awaiting_initial_sync) {
+    KeepStore *store = store_get();
+    if (store_is_initial_sync_done() ||
+        store->sync_status == STATUS_ERROR ||
+        store->sync_status == STATUS_AUTH_REQUIRED) {
+      s_awaiting_initial_sync = false;
+      ui_loading_hide();
+    }
+  }
   ui_list_refresh();
   ui_picker_refresh();
 }
@@ -72,6 +87,9 @@ static void on_comm_error(CommErrorType error, bool force_show) {
     return;
   }
 
+  s_awaiting_initial_sync = false;
+  ui_loading_hide();
+
   if (store_get()->sync_status == STATUS_SYNCING) {
     store_set_status(STATUS_OK, "");
     on_comm_update();
@@ -99,7 +117,13 @@ static void init(void) {
   comm_set_error_callback(on_comm_error);
   ui_picker_init();
   ui_list_push(false);
-  comm_send_init(store_get()->active_list_hash);
+  KeepStore *store = store_get();
+  bool should_show_loading = connection_service_peek_pebble_app_connection();
+  if (should_show_loading) {
+    s_awaiting_initial_sync = true;
+    ui_loading_show(on_loading_cancel);
+  }
+  comm_send_init(store->active_list_hash);
   reschedule_auto_refresh_timer(true);
 }
 
@@ -108,8 +132,9 @@ static void deinit(void) {
     app_timer_cancel(s_auto_refresh_timer);
     s_auto_refresh_timer = NULL;
   }
-  store_save_cache();
+  store_deinit();
   comm_deinit();
+  ui_loading_deinit();
   ui_popup_deinit();
   ui_header_deinit();
   ui_list_deinit();

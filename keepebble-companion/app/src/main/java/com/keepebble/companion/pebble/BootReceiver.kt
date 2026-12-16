@@ -17,8 +17,11 @@ class BootReceiver : BroadcastReceiver() {
         val store = app?.credentialStore ?: CredentialStore(context.applicationContext)
         val prefs = store.getWatchPreferences()
         val hasCreds = app?.keepRepository?.isSignedIn() ?: (store.getCredentials() != null)
-        if (prefs.keepAliveServiceEnabled && hasCreds) {
-            KeepSyncForegroundService.startAlwaysOn(context.applicationContext)
+        if (hasCreds) {
+            KeepPeriodicSyncWorker.schedule(context.applicationContext)
+            if (prefs.keepAliveServiceEnabled) {
+                KeepSyncForegroundService.startAlwaysOn(context.applicationContext)
+            }
         }
     }
 }

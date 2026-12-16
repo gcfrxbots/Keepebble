@@ -592,7 +592,7 @@ private fun BackgroundReliabilityCard(
 
             Spacer(Modifier.height(6.dp))
             Text(
-                "Keepebble only syncs while open on your watch to preserve phone battery.",
+                "Refreshes Keep about once an hour in the background (battery-friendly) and syncs live while open on your watch.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

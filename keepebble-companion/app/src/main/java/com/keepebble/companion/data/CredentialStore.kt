@@ -165,10 +165,35 @@ class CredentialStore(context: Context) {
             .apply()
     }
 
+    fun getCachedAccessToken(): Pair<String, Long?>? {
+        val prefs = getEncryptedPrefsOrNull() ?: return null
+        val token = prefs.getString(KEY_ACCESS_TOKEN, null)
+        if (token.isNullOrBlank()) return null
+        val expiry = prefs.getLong(KEY_ACCESS_TOKEN_EXPIRY, 0L)
+        return token to expiry.takeIf { it > 0L }
+    }
+
+    fun saveCachedAccessToken(token: String, expiresAtEpochSec: Long?) {
+        val prefs = getEncryptedPrefsOrNull() ?: return
+        prefs.edit()
+            .putString(KEY_ACCESS_TOKEN, token)
+            .putLong(KEY_ACCESS_TOKEN_EXPIRY, expiresAtEpochSec ?: 0L)
+            .apply()
+    }
+
+    fun clearCachedAccessToken() {
+        getEncryptedPrefsOrNull()?.edit()
+            ?.remove(KEY_ACCESS_TOKEN)
+            ?.remove(KEY_ACCESS_TOKEN_EXPIRY)
+            ?.apply()
+    }
+
     fun clearCredentials() {
         getEncryptedPrefsOrNull()?.edit()
             ?.remove(KEY_EMAIL)
             ?.remove(KEY_MASTER_TOKEN)
+            ?.remove(KEY_ACCESS_TOKEN)
+            ?.remove(KEY_ACCESS_TOKEN_EXPIRY)
             ?.apply()
         clearSnapshot()
         runCatching {
@@ -322,6 +347,8 @@ class CredentialStore(context: Context) {
         private const val KEY_EMAIL = "google_email"
         private const val KEY_MASTER_TOKEN = "google_master_token"
         private const val KEY_ANDROID_ID = "android_id"
+        private const val KEY_ACCESS_TOKEN = "google_access_token"
+        private const val KEY_ACCESS_TOKEN_EXPIRY = "google_access_token_expiry"
         private const val KEY_DEFAULT_LIST_ID = "default_list_id"
         private const val KEY_ENABLED_LIST_IDS = "enabled_list_ids"
         private const val KEY_SHOW_CHECKED = "show_checked"

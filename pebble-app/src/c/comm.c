@@ -34,6 +34,13 @@ static void notify_ui(void) {
   }
 }
 
+static uint32_t read_u32_le(const uint8_t *p) {
+  return ((uint32_t)p[0]) |
+         ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+}
+
 static uint32_t tuple_to_u32(const Tuple *t) {
   if (!t) return 0;
   switch (t->type) {
@@ -140,6 +147,8 @@ static void dispatch_next_outbox(void) {
       if (head->list_hash != 0) {
         dict_write_uint32(iter, KEY_LIST_HASH, head->list_hash);
       }
+      dict_write_uint32(iter, KEY_CACHE_DIGEST, store_compute_active_digest());
+      dict_write_uint32(iter, KEY_META_DIGEST, store_compute_meta_digest());
       break;
     case MSG_W2P_SELECT_LIST:
       dict_write_uint8(iter, KEY_LIST_INDEX, head->list_index);
@@ -235,6 +244,45 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       }
       break;
     }
+    case MSG_P2W_LIST_META_BATCH: {
+      uint16_t seq = (uint16_t)tuple_to_u32(dict_find(iter, KEY_SEQ));
+      uint8_t total = (uint8_t)tuple_to_u32(dict_find(iter, KEY_LIST_COUNT));
+      if (total == 0) {
+        if (store_clear_lists(seq)) {
+          notify_ui();
+        }
+        break;
+      }
+      Tuple *batch_t = dict_find(iter, KEY_BATCH_DATA);
+      if (!batch_t || batch_t->type != TUPLE_BYTE_ARRAY) break;
+      const uint8_t *buf = batch_t->value->data;
+      uint16_t len = batch_t->length;
+      uint16_t pos = 0;
+      bool committed = false;
+      char title_buf[MAX_TITLE_LEN];
+      while (pos + 8 <= len) {
+        uint8_t idx = buf[pos];
+        uint32_t list_hash = read_u32_le(&buf[pos + 1]);
+        uint8_t color_id = buf[pos + 5];
+        uint8_t unchecked = buf[pos + 6];
+        uint8_t title_len = buf[pos + 7];
+        pos += 8;
+        if (pos + title_len > len) break;
+        uint8_t copy_len = (title_len < MAX_TITLE_LEN) ? title_len : (MAX_TITLE_LEN - 1);
+        if (copy_len > 0) {
+          memcpy(title_buf, &buf[pos], copy_len);
+        }
+        title_buf[copy_len] = '\0';
+        pos += title_len;
+        if (store_apply_list_meta(seq, idx, total, list_hash, color_id, unchecked, title_buf)) {
+          committed = true;
+        }
+      }
+      if (committed) {
+        notify_ui();
+      }
+      break;
+    }
     case MSG_P2W_LIST_BEGIN: {
       uint16_t seq = (uint16_t)tuple_to_u32(dict_find(iter, KEY_SEQ));
       uint32_t list_hash = tuple_to_u32(dict_find(iter, KEY_LIST_HASH));
@@ -263,6 +311,51 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       }
       break;
     }
+    case MSG_P2W_ITEM_BATCH: {
+      uint16_t seq = (uint16_t)tuple_to_u32(dict_find(iter, KEY_SEQ));
+      uint32_t list_hash = tuple_to_u32(dict_find(iter, KEY_LIST_HASH));
+      uint8_t total = (uint8_t)tuple_to_u32(dict_find(iter, KEY_ITEM_COUNT));
+      bool committed = false;
+
+      Tuple *title_t = dict_find(iter, KEY_TEXT);
+      if (title_t) {
+        uint8_t color_id = (uint8_t)tuple_to_u32(dict_find(iter, KEY_COLOR_ID));
+        bool is_preload = tuple_to_u32(dict_find(iter, KEY_STATUS)) != 0;
+        if (store_begin_items(seq, list_hash, color_id, total,
+                              title_t->value->cstring, is_preload)) {
+          committed = true;
+        }
+      }
+
+      Tuple *batch_t = dict_find(iter, KEY_BATCH_DATA);
+      if (batch_t && batch_t->type == TUPLE_BYTE_ARRAY) {
+        const uint8_t *buf = batch_t->value->data;
+        uint16_t len = batch_t->length;
+        uint16_t pos = 0;
+        char text_buf[MAX_TEXT_LEN];
+        while (pos + 7 <= len) {
+          uint8_t idx = buf[pos];
+          bool checked = buf[pos + 1] != 0;
+          uint32_t item_hash = read_u32_le(&buf[pos + 2]);
+          uint8_t text_len = buf[pos + 6];
+          pos += 7;
+          if (pos + text_len > len) break;
+          uint8_t copy_len = (text_len < MAX_TEXT_LEN) ? text_len : (MAX_TEXT_LEN - 1);
+          if (copy_len > 0) {
+            memcpy(text_buf, &buf[pos], copy_len);
+          }
+          text_buf[copy_len] = '\0';
+          pos += text_len;
+          if (store_apply_item(seq, list_hash, idx, total, item_hash, checked, text_buf)) {
+            committed = true;
+          }
+        }
+      }
+      if (committed) {
+        notify_ui();
+      }
+      break;
+    }
     case MSG_P2W_SYNC_STATUS: {
       uint8_t status = (uint8_t)tuple_to_u32(dict_find(iter, KEY_STATUS));
       Tuple *msg_t = dict_find(iter, KEY_TEXT);
@@ -276,6 +369,8 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       }
       if (status == STATUS_OK) {
         store_flush_staging_if_any();
+        store_mark_initial_sync_done();
+        store_schedule_save_cache();
       }
       store_set_status(status, msg_t ? msg_t->value->cstring : "");
       notify_ui();

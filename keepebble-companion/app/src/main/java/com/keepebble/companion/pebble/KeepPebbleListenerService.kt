@@ -26,6 +26,24 @@ class KeepPebbleListenerService : BasePebbleListenerService() {
         Log.d(TAG, "Keepebble opened on watch $watch")
         if (app.keepRepository.isSignedIn()) {
             KeepSyncForegroundService.startWatchSession(applicationContext)
+            val pm = getSystemService(PowerManager::class.java)
+            val wakeLock = runCatching {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Keepebble:AppOpenPreSync")?.apply {
+                    setReferenceCounted(false)
+                    acquire(APP_OPEN_WAKELOCK_MS)
+                }
+            }.getOrNull()
+            app.applicationScope.launch {
+                try {
+                    app.keepRepository.syncNow(silent = true)
+                } finally {
+                    if (wakeLock != null) {
+                        runCatching {
+                            if (wakeLock.isHeld) wakeLock.release()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -76,6 +94,7 @@ class KeepPebbleListenerService : BasePebbleListenerService() {
 
     companion object {
         private const val TAG = "KeepPebbleListener"
+        private const val APP_OPEN_WAKELOCK_MS = 15_000L
         private const val WAKELOCK_TIMEOUT_MS = 25_000L
     }
 }

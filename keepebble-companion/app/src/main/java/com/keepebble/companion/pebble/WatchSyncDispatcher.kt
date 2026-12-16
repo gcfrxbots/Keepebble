@@ -80,28 +80,40 @@ class WatchSyncDispatcher(
                 }
             }
 
-            // 2. Stream list directory metadata (MRU order, index 0 = most recently opened)
+            // 2. Stream list directory metadata in compact binary batches
             if (includeListMeta) {
-                cappedLists.forEachIndexed { idx, list ->
-                    val metaDict: PebbleDictionary = mapOf(
-                        PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_LIST_META),
+                if (cappedLists.isEmpty()) {
+                    val emptyMeta: PebbleDictionary = mapOf(
+                        PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_LIST_META_BATCH),
                         PebbleProtocol.KEY_SEQ to PebbleDictionaryItem.UInt16(seq),
-                        PebbleProtocol.KEY_LIST_INDEX to PebbleDictionaryItem.UInt8(idx.toUByte()),
-                        PebbleProtocol.KEY_LIST_COUNT to PebbleDictionaryItem.UInt8(cappedLists.size.toUByte()),
-                        PebbleProtocol.KEY_LIST_HASH to PebbleDictionaryItem.UInt32(list.idHash),
-                        PebbleProtocol.KEY_COLOR_ID to PebbleDictionaryItem.UInt8(list.color.protocolId.toUByte()),
-                        PebbleProtocol.KEY_UNCHECKED_COUNT to PebbleDictionaryItem.UInt8(
-                            list.uncheckedItems.size.coerceAtMost(255).toUByte(),
-                        ),
-                        PebbleProtocol.KEY_TEXT to PebbleDictionaryItem.Text(
-                            PebbleProtocol.truncateUtf8(list.displayTitle, PebbleProtocol.MAX_TITLE_BYTES),
-                        ),
+                        PebbleProtocol.KEY_LIST_COUNT to PebbleDictionaryItem.UInt8(0u),
+                        PebbleProtocol.KEY_BATCH_DATA to PebbleDictionaryItem.Bytes(ByteArray(0)),
                     )
-                    if (!sendWithRetry(sender, metaDict, targetWatch)) return@withSender
+                    if (!sendWithRetry(sender, emptyMeta, targetWatch)) return@withSender
+                } else {
+                    val metaBatches = PebbleProtocol.encodeListMetaBatches(cappedLists)
+                    for (batch in metaBatches) {
+                        val metaDict: PebbleDictionary = mapOf(
+                            PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_LIST_META_BATCH),
+                            PebbleProtocol.KEY_SEQ to PebbleDictionaryItem.UInt16(seq),
+                            PebbleProtocol.KEY_LIST_COUNT to PebbleDictionaryItem.UInt8(cappedLists.size.toUByte()),
+                            PebbleProtocol.KEY_BATCH_DATA to PebbleDictionaryItem.Bytes(batch),
+                        )
+                        if (!sendWithRetry(sender, metaDict, targetWatch)) return@withSender
+                    }
                 }
             }
 
-            // 3. Preload secondary lists in MRU order into the watch's in-RAM multi-list cache
+            // 3. Finalize primary sync status immediately so the watch dismisses its loading popup
+            //    without waiting for secondary preload lists.
+            sendStatusLocked(
+                sender,
+                PebbleProtocol.STATUS_OK,
+                if (activeList == null && cappedLists.isEmpty()) "No lists found" else null,
+                targetWatch,
+            )
+
+            // 4. Preload secondary lists silently in MRU order into the watch's in-RAM multi-list cache
             var remainingBudget = MAX_TOTAL_PRELOAD_ITEMS
             for (list in listsToStream) {
                 if (list.id == activeList?.id) continue
@@ -136,14 +148,6 @@ class WatchSyncDispatcher(
                     remainingBudget -= minOf(orderedCount, cap)
                 }
             }
-
-            // 4. Finalize sync status
-            sendStatusLocked(
-                sender,
-                PebbleProtocol.STATUS_OK,
-                if (activeList == null && cappedLists.isEmpty()) "No lists found" else null,
-                targetWatch,
-            )
         }
     }
 
@@ -211,33 +215,37 @@ class WatchSyncDispatcher(
         val items = list.orderedForWatch(includeChecked = showChecked)
             .take(maxItems.coerceAtLeast(0))
 
-        val beginDict: PebbleDictionary = mapOf(
-            PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_LIST_BEGIN),
-            PebbleProtocol.KEY_SEQ to PebbleDictionaryItem.UInt16(seq),
-            PebbleProtocol.KEY_LIST_HASH to PebbleDictionaryItem.UInt32(list.idHash),
-            PebbleProtocol.KEY_COLOR_ID to PebbleDictionaryItem.UInt8(list.color.protocolId.toUByte()),
-            PebbleProtocol.KEY_ITEM_COUNT to PebbleDictionaryItem.UInt8(items.size.toUByte()),
-            PebbleProtocol.KEY_STATUS to PebbleDictionaryItem.UInt8(if (isPreload) 1u else 0u),
-            PebbleProtocol.KEY_TEXT to PebbleDictionaryItem.Text(
-                PebbleProtocol.truncateUtf8(list.displayTitle, PebbleProtocol.MAX_TITLE_BYTES),
-            ),
-        )
-        if (!sendWithRetry(sender, beginDict, targetWatch)) return false
-
-        items.forEachIndexed { idx, item ->
-            val itemDict: PebbleDictionary = mapOf(
-                PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_ITEM_DATA),
+        if (items.isEmpty()) {
+            val beginDict: PebbleDictionary = mapOf(
+                PebbleProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_LIST_BEGIN),
                 PebbleProtocol.KEY_SEQ to PebbleDictionaryItem.UInt16(seq),
                 PebbleProtocol.KEY_LIST_HASH to PebbleDictionaryItem.UInt32(list.idHash),
-                PebbleProtocol.KEY_ITEM_INDEX to PebbleDictionaryItem.UInt8(idx.toUByte()),
-                PebbleProtocol.KEY_ITEM_COUNT to PebbleDictionaryItem.UInt8(items.size.toUByte()),
-                PebbleProtocol.KEY_ITEM_HASH to PebbleDictionaryItem.UInt32(item.idHash),
-                PebbleProtocol.KEY_CHECKED to PebbleDictionaryItem.UInt8(if (item.checked) 1u else 0u),
+                PebbleProtocol.KEY_COLOR_ID to PebbleDictionaryItem.UInt8(list.color.protocolId.toUByte()),
+                PebbleProtocol.KEY_ITEM_COUNT to PebbleDictionaryItem.UInt8(0u),
+                PebbleProtocol.KEY_STATUS to PebbleDictionaryItem.UInt8(if (isPreload) 1u else 0u),
                 PebbleProtocol.KEY_TEXT to PebbleDictionaryItem.Text(
-                    PebbleProtocol.truncateUtf8(item.text, PebbleProtocol.MAX_TEXT_BYTES),
+                    PebbleProtocol.truncateUtf8(list.displayTitle, PebbleProtocol.MAX_TITLE_BYTES),
                 ),
             )
-            if (!sendWithRetry(sender, itemDict, targetWatch)) return false
+            if (!sendWithRetry(sender, beginDict, targetWatch)) return false
+        } else {
+            val itemBatches = PebbleProtocol.encodeItemBatches(items)
+            val truncatedTitle = PebbleProtocol.truncateUtf8(list.displayTitle, PebbleProtocol.MAX_TITLE_BYTES)
+            itemBatches.forEachIndexed { batchIdx, batch ->
+                val batchDict: PebbleDictionary = buildMap {
+                    put(PebbleProtocol.KEY_MSG_TYPE, PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_ITEM_BATCH))
+                    put(PebbleProtocol.KEY_SEQ, PebbleDictionaryItem.UInt16(seq))
+                    put(PebbleProtocol.KEY_LIST_HASH, PebbleDictionaryItem.UInt32(list.idHash))
+                    put(PebbleProtocol.KEY_ITEM_COUNT, PebbleDictionaryItem.UInt8(items.size.toUByte()))
+                    put(PebbleProtocol.KEY_BATCH_DATA, PebbleDictionaryItem.Bytes(batch))
+                    if (batchIdx == 0) {
+                        put(PebbleProtocol.KEY_COLOR_ID, PebbleDictionaryItem.UInt8(list.color.protocolId.toUByte()))
+                        put(PebbleProtocol.KEY_STATUS, PebbleDictionaryItem.UInt8(if (isPreload) 1u else 0u))
+                        put(PebbleProtocol.KEY_TEXT, PebbleDictionaryItem.Text(truncatedTitle))
+                    }
+                }
+                if (!sendWithRetry(sender, batchDict, targetWatch)) return false
+            }
         }
 
         if (sendStatusOk) {
@@ -295,7 +303,7 @@ class WatchSyncDispatcher(
             } catch (e: Exception) {
                 Log.w(TAG, "AppMessage attempt ${attempt + 1} failed", e)
             }
-            delay(150L * (attempt + 1))
+            delay(100L * (attempt + 1))
         }
         return false
     }

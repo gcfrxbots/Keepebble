@@ -4,18 +4,22 @@ import com.keepebble.core.auth.GpsOAuthClient
 import com.keepebble.core.auth.KeepAuthException
 import com.keepebble.core.keep.KeepAccessTokenProvider
 import com.keepebble.core.keep.KeepChecklist
+import com.keepebble.core.keep.KeepStateSnapshot
 import com.keepebble.core.keep.KeepSyncClient
 import com.keepebble.core.keep.NewItemPlacement
 import com.keepebble.core.protocol.PebbleProtocol
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -32,11 +36,18 @@ class KeepRepository(
     private val store: CredentialStore,
     private val oauthClient: GpsOAuthClient = GpsOAuthClient(),
     externalScope: CoroutineScope? = null,
+    private val onAuthStateChanged: (Boolean) -> Unit = {},
 ) : KeepAccessTokenProvider {
 
     private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenMutex = Mutex()
     private val syncMutex = Mutex()
+    private val coalescingMutex = Mutex()
+    private val snapshotSaveMutex = Mutex()
+    private var inFlightSync: CompletableDeferred<Result<List<KeepChecklist>>>? = null
+    private var inFlightSyncIsFull: Boolean = false
+    @Volatile
+    private var lastSnapshotSaveJob: Job? = null
     private var cachedAccessToken: String? = null
     private var cachedTokenExpirySec: Long? = null
 
@@ -67,6 +78,12 @@ class KeepRepository(
 
     override suspend fun getAccessToken(forceRefresh: Boolean): String = tokenMutex.withLock {
         val nowSec = System.currentTimeMillis() / 1000L
+        if (!forceRefresh && cachedAccessToken == null) {
+            store.getCachedAccessToken()?.let { (token, expiry) ->
+                cachedAccessToken = token
+                cachedTokenExpirySec = expiry
+            }
+        }
         val validCached = cachedAccessToken
         val expiry = cachedTokenExpirySec
         if (!forceRefresh && validCached != null && (expiry == null || nowSec < expiry - 120)) {
@@ -83,6 +100,7 @@ class KeepRepository(
         )
         cachedAccessToken = result.authToken
         cachedTokenExpirySec = result.expiresAtEpochSec
+        store.saveCachedAccessToken(result.authToken, result.expiresAtEpochSec)
         result.authToken
     }
 
@@ -108,6 +126,7 @@ class KeepRepository(
                     lastError = null,
                 )
             }
+            onAuthStateChanged(true)
             lists
         }.onFailure { err ->
             _uiState.update { it.copy(syncing = false, lastError = err.message ?: "Sign-in failed") }
@@ -129,6 +148,7 @@ class KeepRepository(
                 cachedAccessToken = tokenRes.authToken
                 cachedTokenExpirySec = tokenRes.expiresAtEpochSec
             }
+            store.saveCachedAccessToken(tokenRes.authToken, tokenRes.expiresAtEpochSec)
             val lists = performSyncInternal(forceFull = true)
             _uiState.update {
                 it.copy(
@@ -140,6 +160,7 @@ class KeepRepository(
                     lastError = null,
                 )
             }
+            onAuthStateChanged(true)
             lists
         }.onFailure { err ->
             _uiState.update { it.copy(syncing = false, lastError = err.message ?: "Auth failed") }
@@ -161,35 +182,103 @@ class KeepRepository(
                 lastError = null,
             )
         }
+        onAuthStateChanged(false)
+    }
+
+    suspend fun syncNowAsync(
+        forceFull: Boolean = false,
+        silent: Boolean = false,
+    ): Deferred<Result<List<KeepChecklist>>> {
+        if (!isSignedIn()) {
+            return CompletableDeferred(
+                Result.failure(KeepAuthException("NOT_SIGNED_IN", "Not signed in")),
+            )
+        }
+        if (!silent) {
+            _uiState.update { it.copy(syncing = true, lastError = null) }
+        }
+
+        var created: CompletableDeferred<Result<List<KeepChecklist>>>? = null
+        val target = coalescingMutex.withLock {
+            val current = inFlightSync
+            if (current != null && !current.isCompleted && (!forceFull || inFlightSyncIsFull)) {
+                current
+            } else {
+                CompletableDeferred<Result<List<KeepChecklist>>>().also { fresh ->
+                    inFlightSync = fresh
+                    inFlightSyncIsFull = forceFull
+                    created = fresh
+                }
+            }
+        }
+
+        val ownedDeferred = created
+        if (ownedDeferred == null) {
+            if (!silent) {
+                scope.launch {
+                    val joinedRes = runCatching { target.await() }
+                        .getOrElse { Result.failure(it) }
+                    joinedRes.onSuccess {
+                        _uiState.update { it.copy(syncing = false) }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(syncing = false, lastError = err.message ?: "Sync failed") }
+                    }
+                }
+            }
+            return target
+        }
+
+        scope.launch {
+            var res: Result<List<KeepChecklist>> = Result.failure(IllegalStateException("Sync cancelled"))
+            try {
+                ensureSnapshotLoaded()
+                res = runCatching {
+                    syncMutex.withLock {
+                        performSyncInternal(forceFull = forceFull)
+                    }
+                }
+                res.onSuccess { lists ->
+                    _uiState.update {
+                        it.copy(
+                            syncing = if (silent) it.syncing else false,
+                            checklists = lists,
+                            preferences = store.getWatchPreferences(),
+                            lastError = if (silent) it.lastError else null,
+                        )
+                    }
+                }.onFailure { err ->
+                    if (!silent) {
+                        _uiState.update {
+                            it.copy(syncing = false, lastError = err.message ?: "Sync failed")
+                        }
+                    }
+                }
+            } finally {
+                coalescingMutex.withLock {
+                    if (inFlightSync === ownedDeferred) {
+                        inFlightSync = null
+                        inFlightSyncIsFull = false
+                    }
+                }
+                ownedDeferred.complete(res)
+            }
+        }
+        return ownedDeferred
     }
 
     suspend fun syncNow(
         forceFull: Boolean = false,
         silent: Boolean = false,
-    ): Result<List<KeepChecklist>> {
-        if (!isSignedIn()) {
-            return Result.failure(KeepAuthException("NOT_SIGNED_IN", "Not signed in"))
-        }
-        ensureSnapshotLoaded()
-        if (!silent) {
-            _uiState.update { it.copy(syncing = true, lastError = null) }
-        }
-        return runCatching {
-            syncMutex.withLock {
-                performSyncInternal(forceFull = forceFull)
-            }
-        }.onSuccess { lists ->
-            _uiState.update {
-                it.copy(
-                    syncing = if (silent) it.syncing else false,
-                    checklists = lists,
-                    preferences = store.getWatchPreferences(),
-                    lastError = if (silent) it.lastError else null,
-                )
-            }
-        }.onFailure { err ->
-            if (!silent) {
-                _uiState.update { it.copy(syncing = false, lastError = err.message ?: "Sync failed") }
+    ): Result<List<KeepChecklist>> = syncNowAsync(forceFull = forceFull, silent = silent).await()
+
+    suspend fun flushPendingSnapshotSave() {
+        lastSnapshotSaveJob?.join()
+    }
+
+    private fun scheduleSnapshotSave(snapshot: KeepStateSnapshot) {
+        lastSnapshotSaveJob = scope.launch(Dispatchers.IO) {
+            snapshotSaveMutex.withLock {
+                store.saveSnapshot(snapshot)
             }
         }
     }
@@ -365,7 +454,7 @@ class KeepRepository(
 
     private suspend fun performSyncInternal(forceFull: Boolean): List<KeepChecklist> {
         val lists = syncClient.sync(resync = forceFull)
-        store.saveSnapshot(syncClient.exportSnapshot())
+        scheduleSnapshotSave(syncClient.exportSnapshot())
         store.updateWatchPreferences { prefs ->
             val autoDefault = prefs.defaultListId
                 ?: KeepSyncClient.findDefaultChecklist(lists, null, "Shopping List")?.id
@@ -378,7 +467,7 @@ class KeepRepository(
     }
 
     private suspend fun persistSnapshotAndRefreshUi() {
-        store.saveSnapshot(syncClient.exportSnapshot())
+        scheduleSnapshotSave(syncClient.exportSnapshot())
         val refreshed = syncClient.getCachedChecklists()
         val prefs = store.updateWatchPreferences { it.copy(lastSyncEpochMs = System.currentTimeMillis()) }
         _uiState.update {
@@ -391,5 +480,6 @@ class KeepRepository(
             cachedAccessToken = null
             cachedTokenExpirySec = null
         }
+        store.clearCachedAccessToken()
     }
 }

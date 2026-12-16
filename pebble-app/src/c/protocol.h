@@ -20,6 +20,9 @@
 #define KEY_LIST_HASH       13
 #define KEY_SYNC_INTERVAL   14
 #define KEY_KITTY_ODDS      15
+#define KEY_CACHE_DIGEST    16
+#define KEY_BATCH_DATA      17
+#define KEY_META_DIGEST     18
 
 // Watch -> Phone opcodes
 #define MSG_W2P_INIT        1
@@ -30,10 +33,12 @@
 #define MSG_W2P_SILENT_REFRESH 6
 
 // Phone -> Watch opcodes
-#define MSG_P2W_LIST_META   10
-#define MSG_P2W_LIST_BEGIN  11
-#define MSG_P2W_ITEM_DATA   12
-#define MSG_P2W_SYNC_STATUS 13
+#define MSG_P2W_LIST_META       10
+#define MSG_P2W_LIST_BEGIN      11
+#define MSG_P2W_ITEM_DATA       12
+#define MSG_P2W_SYNC_STATUS     13
+#define MSG_P2W_ITEM_BATCH      14
+#define MSG_P2W_LIST_META_BATCH 15
 
 // Sync status codes
 #define STATUS_OK            0

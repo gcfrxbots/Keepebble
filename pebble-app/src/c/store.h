@@ -39,13 +39,22 @@ typedef struct {
 
   uint16_t sync_interval_sec;
   uint16_t kitty_chance_bps;
+  uint32_t last_sync_ts;
 } KeepStore;
 
 void store_init(void);
+void store_deinit(void);
 void store_save_cache(void);
+void store_save_cache_if_dirty(void);
+void store_schedule_save_cache(void);
 KeepStore *store_get(void);
 void store_set_sync_interval(uint16_t seconds);
 void store_set_kitty_chance_bps(uint16_t bps);
+void store_mark_initial_sync_done(void);
+bool store_is_initial_sync_done(void);
+bool store_is_cache_stale(uint32_t max_age_sec);
+uint32_t store_compute_active_digest(void);
+uint32_t store_compute_meta_digest(void);
 
 // Live-sync pop animation helpers
 bool store_is_item_popping(uint32_t item_hash);
@@ -54,6 +63,7 @@ uint32_t store_get_pop_seq(void);
 void store_clear_pop_items(void);
 
 // Incoming phone updates (return true when an atomic batch commits to live store)
+bool store_clear_lists(uint16_t seq);
 bool store_apply_list_meta(uint16_t seq, uint8_t index, uint8_t total,
                            uint32_t list_hash, uint8_t color_id,
                            uint8_t unchecked_count, const char *title);

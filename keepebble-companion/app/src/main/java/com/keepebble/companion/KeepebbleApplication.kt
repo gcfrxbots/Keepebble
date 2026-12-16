@@ -5,6 +5,7 @@ import android.util.Log
 import com.keepebble.companion.data.CredentialStore
 import com.keepebble.companion.data.KeepRepository
 import com.keepebble.companion.pebble.EmulatorBridgeClient
+import com.keepebble.companion.pebble.KeepPeriodicSyncWorker
 import com.keepebble.companion.pebble.KeepSyncForegroundService
 import com.keepebble.companion.pebble.WatchMessageProcessor
 import com.keepebble.companion.pebble.WatchSyncDispatcher
@@ -38,7 +39,17 @@ class KeepebbleApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         credentialStore = CredentialStore(this)
-        keepRepository = KeepRepository(credentialStore, externalScope = applicationScope)
+        keepRepository = KeepRepository(
+            store = credentialStore,
+            externalScope = applicationScope,
+            onAuthStateChanged = { signedIn ->
+                if (signedIn) {
+                    KeepPeriodicSyncWorker.schedule(this)
+                } else {
+                    KeepPeriodicSyncWorker.cancel(this)
+                }
+            },
+        )
         emulatorBridgeClient = EmulatorBridgeClient(scope = applicationScope)
         watchSyncDispatcher = WatchSyncDispatcher(
             context = this,
@@ -46,11 +57,18 @@ class KeepebbleApplication : Application() {
             syncIntervalProvider = { credentialStore.getWatchPreferences().syncIntervalSeconds },
             kittyChanceBpsProvider = { credentialStore.getWatchPreferences().kittyChanceBps },
         )
-        watchMessageProcessor = WatchMessageProcessor(keepRepository, watchSyncDispatcher)
+        watchMessageProcessor = WatchMessageProcessor(
+            repository = keepRepository,
+            dispatcher = watchSyncDispatcher,
+            backgroundScope = applicationScope,
+        )
         emulatorBridgeClient.attachProcessor(watchMessageProcessor)
 
-        if (credentialStore.getWatchPreferences().keepAliveServiceEnabled && keepRepository.isSignedIn()) {
-            KeepSyncForegroundService.startAlwaysOn(this)
+        if (keepRepository.isSignedIn()) {
+            KeepPeriodicSyncWorker.schedule(this)
+            if (credentialStore.getWatchPreferences().keepAliveServiceEnabled) {
+                KeepSyncForegroundService.startAlwaysOn(this)
+            }
         }
     }
 

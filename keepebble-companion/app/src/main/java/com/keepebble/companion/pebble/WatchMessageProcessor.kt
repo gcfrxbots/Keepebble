@@ -9,8 +9,13 @@ import io.rebble.pebblekit2.common.model.PebbleDictionary
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
 import io.rebble.pebblekit2.common.model.WatchIdentifier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared Watch -> Phone AppMessage handler used by both PebbleKitAndroid2 (KeepPebbleListenerService)
@@ -19,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 class WatchMessageProcessor(
     private val repository: KeepRepository,
     private val dispatcher: WatchSyncDispatcher,
+    private val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val stateMutex = Mutex()
     private val cachedListFingerprints = LinkedHashMap<String, String>()
@@ -56,7 +62,9 @@ class WatchMessageProcessor(
         when (msgType) {
             PebbleProtocol.MSG_W2P_INIT -> {
                 val preferredHash = data.getUInt(PebbleProtocol.KEY_LIST_HASH)
-                handleInit(preferredHash, watch)
+                val watchActiveDigest = data.getUInt(PebbleProtocol.KEY_CACHE_DIGEST) ?: 0u
+                val watchMetaDigest = data.getUInt(PebbleProtocol.KEY_META_DIGEST) ?: 0u
+                handleInit(preferredHash, watchActiveDigest, watchMetaDigest, watch)
             }
             PebbleProtocol.MSG_W2P_REFRESH -> {
                 val listHash = data.getUInt(PebbleProtocol.KEY_LIST_HASH)
@@ -153,6 +161,8 @@ class WatchMessageProcessor(
 
     private suspend fun handleInit(
         requestedListHash: UInt?,
+        watchActiveDigest: UInt,
+        watchMetaDigest: UInt,
         watch: WatchIdentifier?,
     ) {
         stateMutex.withLock {
@@ -161,62 +171,170 @@ class WatchMessageProcessor(
             cachedListItemCaps.clear()
         }
 
-        var prefs = repository.getWatchPreferences()
+        // Start or join an already-in-flight Keep sync (triggered immediately on onAppOpened).
+        // Do not stream stale cache first so the watch never flashes old items before replacing them.
+        val syncDeferred = repository.syncNowAsync(forceFull = false, silent = false)
+        val freshResult = withTimeoutOrNull(INIT_SYNC_TIMEOUT_MS) { syncDeferred.await() }
+
+        if (freshResult != null) {
+            freshResult
+                .onSuccess { fresh ->
+                    deliverInitState(
+                        allLists = fresh,
+                        requestedListHash = requestedListHash,
+                        watchActiveDigest = watchActiveDigest,
+                        watchMetaDigest = watchMetaDigest,
+                        watch = watch,
+                    )
+                }
+                .onFailure { err ->
+                    val cached = repository.getCachedChecklists()
+                    if (err !is KeepAuthException && cached.isNotEmpty()) {
+                        Log.w(TAG, "Keep sync failed on init; serving hourly cached lists", err)
+                        deliverInitState(
+                            allLists = cached,
+                            requestedListHash = requestedListHash,
+                            watchActiveDigest = watchActiveDigest,
+                            watchMetaDigest = watchMetaDigest,
+                            watch = watch,
+                        )
+                    } else {
+                        Log.w(TAG, "Keep sync failed on init", err)
+                        sendErrorToWatch(err, watch)
+                    }
+                }
+            return
+        }
+
+        // Network exceeded bounded startup window: serve cached snapshot cleanly now so the
+        // loading popup dismisses, then push any delta quietly once the HTTP sync finishes.
         val cached = repository.getCachedChecklists()
+        var servedDigestActive = watchActiveDigest
+        var servedDigestMeta = watchMetaDigest
         if (cached.isNotEmpty()) {
-            val initialVisible = repository.getWatchVisibleLists(cached)
-            val active = repository.resolveActiveList(initialVisible, requestedListHash)
-            if (active != null && prefs.recentListIds.isEmpty()) {
-                repository.recordListOpened(active.id)
-                prefs = repository.getWatchPreferences()
-            }
-            val visible = repository.getWatchVisibleLists(cached)
+            val prefsSnapshot = repository.getWatchPreferences()
+            val visibleCached = repository.getWatchVisibleLists(cached)
+            val activeCached = repository.resolveActiveList(visibleCached, requestedListHash)
+            servedDigestActive = PebbleProtocol.computeActiveListDigest(activeCached, prefsSnapshot.showCheckedOnWatch)
+            servedDigestMeta = PebbleProtocol.computeMetaDigest(visibleCached)
+            deliverInitState(
+                allLists = cached,
+                requestedListHash = requestedListHash,
+                watchActiveDigest = watchActiveDigest,
+                watchMetaDigest = watchMetaDigest,
+                watch = watch,
+            )
+        }
+
+        backgroundScope.launch {
+            val delayedRes = runCatching { syncDeferred.await() }
+                .getOrElse { Result.failure(it) }
+            delayedRes
+                .onSuccess { fresh ->
+                    var latestPrefs = repository.getWatchPreferences()
+                    val initialVisible = repository.getWatchVisibleLists(fresh)
+                    val active = repository.resolveActiveList(initialVisible, requestedListHash)
+                    if (active != null && latestPrefs.recentListIds.isEmpty()) {
+                        repository.recordListOpened(active.id)
+                        latestPrefs = repository.getWatchPreferences()
+                    }
+                    val visible = repository.getWatchVisibleLists(fresh)
+                    if (cached.isEmpty()) {
+                        deliverInitState(
+                            allLists = fresh,
+                            requestedListHash = requestedListHash,
+                            watchActiveDigest = servedDigestActive,
+                            watchMetaDigest = servedDigestMeta,
+                            watch = watch,
+                        )
+                    } else {
+                        val (metaChanged, changedLists) = diffAgainstCache(
+                            visible,
+                            active,
+                            latestPrefs.showCheckedOnWatch,
+                        )
+                        if (metaChanged || changedLists.isNotEmpty()) {
+                            dispatcher.sendListsAndPreloadedItems(
+                                visibleLists = visible,
+                                activeList = active,
+                                listsToStream = changedLists,
+                                includeListMeta = metaChanged,
+                                showChecked = latestPrefs.showCheckedOnWatch,
+                                targetWatch = watch,
+                            )
+                            recordStreamedState(
+                                visible,
+                                active,
+                                changedLists,
+                                metaChanged,
+                                latestPrefs.showCheckedOnWatch,
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (err is KeepAuthException) {
+                        sendErrorToWatch(err, watch)
+                    } else {
+                        Log.w(TAG, "Delayed initial Keep sync failed", err)
+                        if (cached.isEmpty()) {
+                            sendErrorToWatch(err, watch)
+                        }
+                    }
+                }
+        }
+    }
+
+    private suspend fun deliverInitState(
+        allLists: List<KeepChecklist>,
+        requestedListHash: UInt?,
+        watchActiveDigest: UInt,
+        watchMetaDigest: UInt,
+        watch: WatchIdentifier?,
+    ) {
+        var latestPrefs = repository.getWatchPreferences()
+        val initialVisible = repository.getWatchVisibleLists(allLists)
+        val active = repository.resolveActiveList(initialVisible, requestedListHash)
+        if (active != null && latestPrefs.recentListIds.isEmpty()) {
+            repository.recordListOpened(active.id)
+            latestPrefs = repository.getWatchPreferences()
+        }
+        val visible = repository.getWatchVisibleLists(allLists)
+        val showChecked = latestPrefs.showCheckedOnWatch
+
+        val activeDigest = PebbleProtocol.computeActiveListDigest(active, showChecked)
+        val metaDigest = PebbleProtocol.computeMetaDigest(visible)
+        val activeNeedsStream = (active != null) && (watchActiveDigest == 0u || watchActiveDigest != activeDigest)
+        val metaNeedsStream = (watchMetaDigest == 0u || watchMetaDigest != metaDigest)
+        val secondaryLists = visible.filter { it.id != active?.id }
+        val listsToStream = buildList {
+            if (activeNeedsStream && active != null) add(active)
+            addAll(secondaryLists)
+        }
+
+        if (!activeNeedsStream && !metaNeedsStream && secondaryLists.isEmpty()) {
+            dispatcher.sendStatus(
+                status = PebbleProtocol.STATUS_OK,
+                message = if (active == null && visible.isEmpty()) "No lists found" else null,
+                targetWatch = watch,
+            )
+        } else {
             dispatcher.sendListsAndPreloadedItems(
                 visibleLists = visible,
                 activeList = active,
-                listsToStream = visible,
-                includeListMeta = true,
-                showChecked = prefs.showCheckedOnWatch,
+                listsToStream = listsToStream,
+                includeListMeta = metaNeedsStream,
+                showChecked = showChecked,
                 targetWatch = watch,
             )
-            recordStreamedState(visible, active, visible, includeListMeta = true, prefs.showCheckedOnWatch)
-        } else {
-            dispatcher.sendStatus(PebbleProtocol.STATUS_SYNCING, "Syncing...", watch)
         }
-
-        repository.syncNow()
-            .onSuccess { fresh ->
-                var latestPrefs = repository.getWatchPreferences()
-                val initialVisible = repository.getWatchVisibleLists(fresh)
-                val active = repository.resolveActiveList(initialVisible, requestedListHash)
-                if (active != null && latestPrefs.recentListIds.isEmpty()) {
-                    repository.recordListOpened(active.id)
-                    latestPrefs = repository.getWatchPreferences()
-                }
-                val visible = repository.getWatchVisibleLists(fresh)
-                val (metaChanged, changedLists) = diffAgainstCache(
-                    visible,
-                    active,
-                    latestPrefs.showCheckedOnWatch,
-                )
-                if (!metaChanged && changedLists.isEmpty()) {
-                    dispatcher.sendStatus(PebbleProtocol.STATUS_OK, null, watch)
-                } else {
-                    dispatcher.sendListsAndPreloadedItems(
-                        visibleLists = visible,
-                        activeList = active,
-                        listsToStream = changedLists,
-                        includeListMeta = metaChanged,
-                        showChecked = latestPrefs.showCheckedOnWatch,
-                        targetWatch = watch,
-                    )
-                    recordStreamedState(visible, active, changedLists, metaChanged, latestPrefs.showCheckedOnWatch)
-                }
-            }
-            .onFailure { err ->
-                Log.w(TAG, "Keep sync failed on init", err)
-                sendErrorToWatch(err, watch)
-            }
+        recordStreamedState(
+            visibleLists = visible,
+            activeList = active,
+            streamedLists = visible,
+            includeListMeta = true,
+            showChecked = showChecked,
+        )
     }
 
     private suspend fun handleManualRefresh(
@@ -371,6 +489,7 @@ class WatchMessageProcessor(
 
     companion object {
         private const val TAG = "WatchMessageProcessor"
+        private const val INIT_SYNC_TIMEOUT_MS = 2800L
         private val PUNCTUATION_REGEX = Regex("\\p{P}")
         private val WHITESPACE_REGEX = Regex("\\s+")
 

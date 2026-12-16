@@ -28,7 +28,7 @@
 | `12` | `KEY_SEQ` | `uint16` | Sequence / batch generation ID to discard stale packets |
 | `13` | `KEY_LIST_HASH` | `uint32` | Stable FNV-1a 32-bit hash of the Keep `List.id` |
 | `14` | `KEY_SYNC_INTERVAL` | `uint16` | Watch foreground auto-sync interval in seconds (`0` = manual only) |
-| `15` | `KEY_KITTY_ODDS` | `uint8` | Kitty Intrusion Easter egg probability (`0` = Off, `50` = 1/50, `6` = 1/6) |
+| `15` | `KEY_KITTY_ODDS` | `uint16` | Kitty Intrusion probability in basis points (`0..10000`, e.g. `50` = `0.5%`, `200` = `2.0%`, `10000` = `100%`) |
 
 ---
 
@@ -58,17 +58,17 @@
 
 | ID | Google Keep Color | Pebble 64-Color Header | Header Text Color |
 | ---: | :--- | :--- | :--- |
-| `0` | `DEFAULT` (White) | `GColorChromeYellow` | `GColorBlack` |
-| `1` | `RED` | `GColorDarkCandyAppleRed` | `GColorWhite` |
-| `2` | `ORANGE` | `GColorWindsorTan` | `GColorWhite` |
-| `3` | `YELLOW` | `GColorChromeYellow` | `GColorBlack` |
-| `4` | `GREEN` | `GColorJaegerGreen` | `GColorWhite` |
-| `5` | `TEAL` | `GColorMidnightGreen` | `GColorWhite` |
-| `6` | `BLUE` | `GColorCobaltBlue` | `GColorWhite` |
-| `7` | `CERULEAN` | `GColorDukeBlue` | `GColorWhite` |
-| `8` | `PURPLE` | `GColorIndigo` | `GColorWhite` |
-| `9` | `PINK` | `GColorJazzberryJam` | `GColorWhite` |
-| `10` | `BROWN` | `GColorBulgarianRose` | `GColorWhite` |
+| `0` | `DEFAULT` (White) | `GColorYellow` | `GColorBlack` |
+| `1` | `RED` | `GColorRed` | `GColorWhite` |
+| `2` | `ORANGE` | `GColorOrange` | `GColorWhite` |
+| `3` | `YELLOW` | `GColorYellow` | `GColorBlack` |
+| `4` | `GREEN` | `GColorMayGreen` | `GColorWhite` |
+| `5` | `TEAL` | `GColorTiffanyBlue` | `GColorWhite` |
+| `6` | `BLUE` | `GColorVividCerulean` | `GColorBlack` |
+| `7` | `CERULEAN` | `GColorCobaltBlue` | `GColorWhite` |
+| `8` | `PURPLE` | `GColorPurple` | `GColorWhite` |
+| `9` | `PINK` | `GColorFashionMagenta` | `GColorWhite` |
+| `10` | `BROWN` | `GColorWindsorTan` | `GColorWhite` |
 | `11` | `GRAY` | `GColorDarkGray` | `GColorWhite` |
 
 ---

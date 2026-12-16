@@ -355,13 +355,9 @@ class KeepRepository(
         _uiState.update { it.copy(preferences = updated) }
     }
 
-    fun setKittyIntrusionOdds(odds: Int) {
-        val normalized = when {
-            odds <= 0 -> 0
-            odds <= 6 -> 6
-            else -> 50
-        }
-        val updated = store.updateWatchPreferences { it.copy(kittyIntrusionOdds = normalized) }
+    fun setKittyChanceBps(bps: Int) {
+        val normalized = bps.coerceIn(0, 10000)
+        val updated = store.updateWatchPreferences { it.copy(kittyChanceBps = normalized) }
         _uiState.update { it.copy(preferences = updated) }
     }
 

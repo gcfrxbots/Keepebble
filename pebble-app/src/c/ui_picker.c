@@ -28,6 +28,11 @@ static uint16_t s_touch_row_idx = 0;
 static int16_t s_touch_start_x = 0;
 static int16_t s_touch_start_y = 0;
 static int16_t s_touch_start_offset_y = 0;
+static int16_t s_touch_min_offset_y = 0;
+static int16_t s_touch_last_offset_y = 0;
+static int16_t s_touch_prev_y = 0;
+static int32_t s_touch_prev_ms = 0;
+static int32_t s_touch_vel_px_s = 0;
 #endif
 
 static void header_update_proc(Layer *layer, GContext *ctx) {
@@ -42,7 +47,7 @@ static void header_update_proc(Layer *layer, GContext *ctx) {
   }
 
   ui_header_draw(ctx, bounds,
-                 PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack),
+                 PBL_IF_COLOR_ELSE(GColorYellow, GColorBlack),
                  PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite),
                  "Your Lists", badge);
 }
@@ -103,7 +108,7 @@ static void refresh_spin_timer_cb(void *context) {
 
 static void draw_refresh_glyph(GContext *ctx, GPoint center, bool selected, uint8_t spin_step) {
 #ifdef PBL_COLOR
-  GColor fg = selected ? GColorChromeYellow : GColorBlack;
+  GColor fg = selected ? GColorYellow : GColorBlack;
 #else
   GColor fg = selected ? GColorWhite : GColorBlack;
 #endif
@@ -172,7 +177,7 @@ static void picker_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *c
   GRect pill = GRect(bounds.size.w - 36, cy - 10, 26, 20);
 #ifdef PBL_COLOR
   if (selected) {
-    graphics_context_set_fill_color(ctx, GColorChromeYellow);
+    graphics_context_set_fill_color(ctx, GColorYellow);
     graphics_fill_rect(ctx, pill, 6, GCornersAll);
     graphics_context_set_text_color(ctx, GColorBlack);
   } else {
@@ -235,6 +240,13 @@ static void picker_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void 
 }
 
 #if PBL_API_EXISTS(touch_service_subscribe)
+static int32_t picker_now_ms(void) {
+  time_t s = 0;
+  uint16_t ms = 0;
+  time_ms(&s, &ms);
+  return ((int32_t)(s & 0xFFFFF) * 1000) + (int32_t)ms;
+}
+
 static void picker_touch_handler(const TouchEvent *event, void *context) {
   (void)context;
   if (!event || !s_menu_layer) return;
@@ -250,9 +262,18 @@ static void picker_touch_handler(const TouchEvent *event, void *context) {
       if (event->y < hdr_h) return;
 
       ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+      GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
+      int16_t total_h = (int16_t)(picker_num_rows(s_menu_layer, 0, NULL) *
+                                  picker_cell_height(s_menu_layer, NULL, NULL));
+      s_touch_min_offset_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
+
       s_touch_start_x = event->x;
       s_touch_start_y = event->y;
       s_touch_start_offset_y = scroll_layer_get_content_offset(sl).y;
+      s_touch_last_offset_y = s_touch_start_offset_y;
+      s_touch_prev_y = event->y;
+      s_touch_prev_ms = picker_now_ms();
+      s_touch_vel_px_s = 0;
 
       int16_t content_y = (event->y - hdr_h) - s_touch_start_offset_y;
       int16_t cell_h = picker_cell_height(s_menu_layer, NULL, NULL);
@@ -269,6 +290,15 @@ static void picker_touch_handler(const TouchEvent *event, void *context) {
     }
     case TouchEvent_PositionUpdate: {
       if (!s_touch_active) return;
+      int32_t now_ms = picker_now_ms();
+      int32_t dt = now_ms - s_touch_prev_ms;
+      if (dt >= 8 && dt <= 200) {
+        int32_t inst_vel = ((int32_t)(event->y - s_touch_prev_y) * 1000) / dt;
+        s_touch_vel_px_s = (s_touch_vel_px_s + (inst_vel * 2)) / 3;
+      }
+      s_touch_prev_y = event->y;
+      s_touch_prev_ms = now_ms;
+
       int16_t dx = event->x - s_touch_start_x;
       int16_t dy = event->y - s_touch_start_y;
       int16_t abs_dx = dx < 0 ? -dx : dx;
@@ -278,26 +308,40 @@ static void picker_touch_handler(const TouchEvent *event, void *context) {
         s_touch_dragging = true;
       }
       if (s_touch_dragging) {
-        ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
-        GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
-        int16_t total_h = (int16_t)(picker_num_rows(s_menu_layer, 0, NULL) *
-                                    picker_cell_height(s_menu_layer, NULL, NULL));
-        int16_t min_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
         int16_t new_y = s_touch_start_offset_y + dy;
         if (new_y > 0) new_y = 0;
-        if (new_y < min_y) new_y = min_y;
-        scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+        if (new_y < s_touch_min_offset_y) new_y = s_touch_min_offset_y;
+        if (new_y != s_touch_last_offset_y) {
+          s_touch_last_offset_y = new_y;
+          ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+          scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+        }
       }
       break;
     }
     case TouchEvent_Liftoff: {
       bool should_activate = (s_touch_active && !s_touch_dragging && s_touch_has_row);
+      bool was_dragging = (s_touch_active && s_touch_dragging);
       uint16_t tapped_row = s_touch_row_idx;
       s_touch_active = false;
       s_touch_dragging = false;
       s_touch_has_row = false;
 
-      if (should_activate && s_menu_layer) {
+      if (was_dragging && s_menu_layer) {
+        int32_t abs_vel = s_touch_vel_px_s < 0 ? -s_touch_vel_px_s : s_touch_vel_px_s;
+        if ((picker_now_ms() - s_touch_prev_ms) < 120 && abs_vel >= 120) {
+          int32_t glide_dy = (s_touch_vel_px_s * 220) / 1000;
+          if (glide_dy > 260) glide_dy = 260;
+          if (glide_dy < -260) glide_dy = -260;
+          int16_t target_y = (int16_t)(s_touch_last_offset_y + glide_dy);
+          if (target_y > 0) target_y = 0;
+          if (target_y < s_touch_min_offset_y) target_y = s_touch_min_offset_y;
+          if (target_y != s_touch_last_offset_y) {
+            ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+            scroll_layer_set_content_offset(sl, GPoint(0, target_y), true);
+          }
+        }
+      } else if (should_activate && s_menu_layer) {
         menu_layer_set_selected_index(s_menu_layer, MenuIndex(0, tapped_row),
                                       MenuRowAlignNone, false);
         activate_picker_row(tapped_row);

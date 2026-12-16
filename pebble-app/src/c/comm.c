@@ -272,7 +272,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
         store_set_sync_interval((uint16_t)tuple_to_u32(interval_t));
       }
       if (kitty_t) {
-        store_set_kitty_odds((uint8_t)tuple_to_u32(kitty_t));
+        store_set_kitty_chance_bps((uint16_t)tuple_to_u32(kitty_t));
       }
       if (status == STATUS_OK) {
         store_flush_staging_if_any();

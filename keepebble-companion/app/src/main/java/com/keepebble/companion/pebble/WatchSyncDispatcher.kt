@@ -22,7 +22,7 @@ class WatchSyncDispatcher(
     context: Context,
     private val emulatorBridgeClient: EmulatorBridgeClient? = null,
     private val syncIntervalProvider: () -> Int = { PebbleProtocol.DEFAULT_SYNC_INTERVAL_SEC },
-    private val kittyOddsProvider: () -> Int = { PebbleProtocol.DEFAULT_KITTY_ODDS },
+    private val kittyChanceBpsProvider: () -> Int = { PebbleProtocol.DEFAULT_KITTY_CHANCE_BPS },
 ) {
     private val appContext = context.applicationContext
     private val sendMutex = Mutex()
@@ -256,7 +256,7 @@ class WatchSyncDispatcher(
             )
             put(
                 PebbleProtocol.KEY_KITTY_ODDS,
-                PebbleDictionaryItem.UInt8(kittyOddsProvider().coerceIn(0, 255).toUByte()),
+                PebbleDictionaryItem.UInt16(kittyChanceBpsProvider().coerceIn(0, 10000).toUShort()),
             )
             if (!message.isNullOrBlank()) {
                 put(

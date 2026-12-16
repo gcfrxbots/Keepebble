@@ -44,7 +44,7 @@ class KeepebbleApplication : Application() {
             context = this,
             emulatorBridgeClient = emulatorBridgeClient,
             syncIntervalProvider = { credentialStore.getWatchPreferences().syncIntervalSeconds },
-            kittyOddsProvider = { credentialStore.getWatchPreferences().kittyIntrusionOdds },
+            kittyChanceBpsProvider = { credentialStore.getWatchPreferences().kittyChanceBps },
         )
         watchMessageProcessor = WatchMessageProcessor(keepRepository, watchSyncDispatcher)
         emulatorBridgeClient.attachProcessor(watchMessageProcessor)

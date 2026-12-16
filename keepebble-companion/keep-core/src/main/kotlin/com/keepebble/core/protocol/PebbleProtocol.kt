@@ -25,7 +25,7 @@ object PebbleProtocol {
     const val KEY_SYNC_INTERVAL: UInt = 14u
     const val KEY_KITTY_ODDS: UInt = 15u
     const val DEFAULT_SYNC_INTERVAL_SEC: Int = 15
-    const val DEFAULT_KITTY_ODDS: Int = 50
+    const val DEFAULT_KITTY_CHANCE_BPS: Int = 200
 
     // Watch -> Phone opcodes
     const val MSG_W2P_INIT: UByte = 1u

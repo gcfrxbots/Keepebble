@@ -401,7 +401,7 @@ class KeepSyncClient(
                     id = id,
                     serverId = node["serverId"]?.jsonPrimitive?.contentOrNull,
                     title = node["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    color = KeepColor.fromWire(node["color"]?.jsonPrimitive?.contentOrNull),
+                    color = KeepColor.fromNode(node),
                     pinned = node["isPinned"]?.jsonPrimitive?.booleanOrNull ?: false,
                     archived = node["isArchived"]?.jsonPrimitive?.booleanOrNull ?: false,
                     trashed = false,

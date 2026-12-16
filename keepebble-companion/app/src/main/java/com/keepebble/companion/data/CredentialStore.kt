@@ -39,7 +39,7 @@ data class WatchPreferences(
     val recentListIds: List<String> = emptyList(),
     val keepAliveServiceEnabled: Boolean = false,
     val syncIntervalSeconds: Int = 15,
-    val kittyIntrusionOdds: Int = 50,
+    val kittyChanceBps: Int = 200,
 )
 
 class CredentialStore(context: Context) {
@@ -196,7 +196,7 @@ class CredentialStore(context: Context) {
             recentListIds = recentIds,
             keepAliveServiceEnabled = settingsPrefs.getBoolean(KEY_KEEP_ALIVE_SERVICE, false),
             syncIntervalSeconds = settingsPrefs.getInt(KEY_SYNC_INTERVAL_SEC, 15),
-            kittyIntrusionOdds = settingsPrefs.getInt(KEY_KITTY_INTRUSION_ODDS, 50),
+            kittyChanceBps = settingsPrefs.getInt(KEY_KITTY_CHANCE_BPS, 200).coerceIn(0, 10000),
         )
     }
 
@@ -211,7 +211,7 @@ class CredentialStore(context: Context) {
             .putString(KEY_RECENT_LIST_IDS, json.encodeToString(updated.recentListIds))
             .putBoolean(KEY_KEEP_ALIVE_SERVICE, updated.keepAliveServiceEnabled)
             .putInt(KEY_SYNC_INTERVAL_SEC, updated.syncIntervalSeconds)
-            .putInt(KEY_KITTY_INTRUSION_ODDS, updated.kittyIntrusionOdds)
+            .putInt(KEY_KITTY_CHANCE_BPS, updated.kittyChanceBps.coerceIn(0, 10000))
             .apply()
         return updated
     }
@@ -330,6 +330,6 @@ class CredentialStore(context: Context) {
         private const val KEY_RECENT_LIST_IDS = "recent_list_ids"
         private const val KEY_KEEP_ALIVE_SERVICE = "keep_alive_service"
         private const val KEY_SYNC_INTERVAL_SEC = "sync_interval_sec"
-        private const val KEY_KITTY_INTRUSION_ODDS = "kitty_intrusion_odds"
+        private const val KEY_KITTY_CHANCE_BPS = "kitty_chance_bps"
     }
 }

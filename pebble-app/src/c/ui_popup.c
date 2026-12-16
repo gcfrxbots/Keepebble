@@ -45,7 +45,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   // Top Keep-yellow banner inside card
   int16_t hdr_h = (card.size.h >= 180) ? 42 : 30;
   GRect banner = GRect(card.origin.x, card.origin.y, card.size.w, hdr_h);
-  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack));
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorYellow, GColorBlack));
   graphics_fill_rect(ctx, banner, corner_r, GCornersTop);
 #ifdef PBL_COLOR
   graphics_context_set_fill_color(ctx, GColorBlack);

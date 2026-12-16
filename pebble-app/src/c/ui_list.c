@@ -20,13 +20,17 @@ enum {
 static Window *s_window = NULL;
 static Layer *s_header_layer = NULL;
 static MenuLayer *s_menu_layer = NULL;
+static Layer *s_pusheen_layer = NULL;
 
 #define TOGGLE_ANIM_DURATION_MS 340
-#define PUSHEEN_ANIM_DURATION_MS 2600
-#define POP_ANIM_DURATION_MS 360
+#define PUSHEEN_ANIM_DURATION_MS 3400
+#define POP_ANIM_DURATION_MS 480
 #define TOUCH_DRAG_SLOP_PX 10
 #define TOUCH_HOLD_FEEDBACK_DELAY_MS 110
 #define TOUCH_HOLD_ANIM_DURATION_MS 340
+
+static uint8_t s_item_heights[MAX_ITEMS];
+static int16_t s_cached_menu_w = 0;
 
 static int s_anim_item_idx = -1;
 static uint32_t s_anim_item_hash = 0;
@@ -53,6 +57,11 @@ static MenuIndex s_touch_row = { .section = 0, .row = 0 };
 static int16_t s_touch_start_x = 0;
 static int16_t s_touch_start_y = 0;
 static int16_t s_touch_start_offset_y = 0;
+static int16_t s_touch_min_offset_y = 0;
+static int16_t s_touch_last_offset_y = 0;
+static int16_t s_touch_prev_y = 0;
+static int32_t s_touch_prev_ms = 0;
+static int32_t s_touch_vel_px_s = 0;
 static AppTimer *s_hold_delay_timer = NULL;
 static Animation *s_hold_anim = NULL;
 static int16_t s_hold_progress = 0;
@@ -75,7 +84,7 @@ static const VibePattern s_check_vibe_pattern = {
   .num_segments = ARRAY_LENGTH(s_check_vibe_segments),
 };
 
-static const uint32_t s_pusheen_vibe_segments[] = { 180 };
+static const uint32_t s_pusheen_vibe_segments[] = { 540 };
 static const VibePattern s_pusheen_vibe_pattern = {
   .durations = s_pusheen_vibe_segments,
   .num_segments = ARRAY_LENGTH(s_pusheen_vibe_segments),
@@ -85,6 +94,12 @@ static const uint32_t s_pusheen_bite_segments[] = { 18 };
 static const VibePattern s_pusheen_bite_pattern = {
   .durations = s_pusheen_bite_segments,
   .num_segments = ARRAY_LENGTH(s_pusheen_bite_segments),
+};
+
+static const uint32_t s_pop_vibe_segments[] = { 22 };
+static const VibePattern s_pop_vibe_pattern = {
+  .durations = s_pop_vibe_segments,
+  .num_segments = ARRAY_LENGTH(s_pop_vibe_segments),
 };
 
 static bool is_auth_or_empty_error_state(void) {
@@ -167,7 +182,7 @@ static void start_voice_add(void) {
 static void draw_checkbox(GContext *ctx, GRect box, bool checked, bool selected, KeepTheme theme) {
   if (checked) {
 #ifdef PBL_COLOR
-    graphics_context_set_fill_color(ctx, GColorDarkGreen);
+    graphics_context_set_fill_color(ctx, GColorJaegerGreen);
 #else
     graphics_context_set_fill_color(ctx, selected ? GColorWhite : GColorBlack);
 #endif
@@ -214,7 +229,7 @@ static void draw_animated_checkbox(GContext *ctx, GRect box, bool checking, int1
   }
 
 #ifdef PBL_COLOR
-  graphics_context_set_fill_color(ctx, GColorDarkGreen);
+  graphics_context_set_fill_color(ctx, GColorJaegerGreen);
 #else
   graphics_context_set_fill_color(ctx, selected ? GColorWhite : GColorBlack);
 #endif
@@ -373,6 +388,31 @@ static void menu_draw_header(GContext *ctx, const Layer *cell_layer, uint16_t se
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 }
 
+static void recompute_item_heights(void) {
+  KeepStore *store = store_get();
+  int16_t w = PBL_DISPLAY_WIDTH;
+  if (s_menu_layer) {
+    int16_t layer_w = layer_get_bounds(menu_layer_get_layer(s_menu_layer)).size.w;
+    if (layer_w > 0) w = layer_w;
+  }
+  s_cached_menu_w = w;
+  int16_t text_w = w - 44;
+  GFont bold_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GFont reg_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+
+  for (uint8_t i = 0; i < store->item_count && i < MAX_ITEMS; i++) {
+    KeepItem *item = &store->items[i];
+    GFont font = item->checked ? reg_font : bold_font;
+    GSize text_size = graphics_text_layout_get_content_size(
+        item->text, font, GRect(0, 0, text_w, 60),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    int16_t h = text_size.h + 18;
+    if (h < 40) h = 40;
+    if (h > 62) h = 62;
+    s_item_heights[i] = (uint8_t)h;
+  }
+}
+
 static int16_t menu_cell_height(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
   (void)context;
   GRect layer_bounds = layer_get_bounds(menu_layer_get_layer(menu_layer));
@@ -391,19 +431,12 @@ static int16_t menu_cell_height(MenuLayer *menu_layer, MenuIndex *cell_index, vo
 
   bool checked_filter = (cell_index->section == SECTION_CHECKED);
   int idx = store_find_nth_item_index(checked_filter, (uint8_t)cell_index->row);
-  if (idx < 0) return 40;
+  if (idx < 0 || idx >= MAX_ITEMS) return 40;
 
-  KeepItem *item = &store_get()->items[idx];
-  GFont font = fonts_get_system_font(
-      checked_filter ? FONT_KEY_GOTHIC_18 : FONT_KEY_GOTHIC_18_BOLD);
-  int16_t text_w = layer_bounds.size.w - 44;
-  GSize text_size = graphics_text_layout_get_content_size(
-      item->text, font, GRect(0, 0, text_w, 60),
-      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
-  int16_t h = text_size.h + 18;
-  if (h < 40) h = 40;
-  if (h > 62) h = 62;
-  return h;
+  if (s_cached_menu_w != layer_bounds.size.w) {
+    recompute_item_heights();
+  }
+  return (s_item_heights[idx] > 0) ? (int16_t)s_item_heights[idx] : 40;
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index,
@@ -481,23 +514,28 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   bool is_popping = (!is_animating && s_pop_anim != NULL && store_is_item_popping(item->hash));
   bool is_pusheen = (is_animating && s_anim_pusheen);
 
-  int16_t pusheen_mouth_x = bounds.size.w + 8;
+  int16_t pusheen_mouth_x = bounds.size.w + 10;
   if (is_pusheen) {
-    int16_t start_x = bounds.size.w + 8;
-    int16_t end_x = -42;
+    int16_t start_x = bounds.size.w + 10;
+    int16_t end_x = -76;
     pusheen_mouth_x = start_x + (int16_t)(((int32_t)(end_x - start_x) * s_anim_progress) / 1000);
   }
 
 #ifdef PBL_COLOR
-  if (is_popping && !selected && s_pop_progress < 750) {
-    int16_t inset = (s_pop_progress < 350)
-                        ? (int16_t)(5 - (s_pop_progress * 4) / 350)
-                        : (int16_t)(1 + ((s_pop_progress - 350) * 4) / 400);
+  if (is_popping && !selected && s_pop_progress < 860) {
+    int16_t inset = (s_pop_progress < 320)
+                        ? (int16_t)(6 - (s_pop_progress * 5) / 320)
+                        : (int16_t)(1 + ((s_pop_progress - 320) * 5) / 540);
     if (inset < 1) inset = 1;
-    graphics_context_set_fill_color(ctx, GColorPastelYellow);
-    graphics_fill_rect(ctx,
-                       GRect(inset, 2, bounds.size.w - (inset * 2), bounds.size.h - 4),
-                       6, GCornersAll);
+    GRect pop_bg = GRect(inset, 2, bounds.size.w - (inset * 2), bounds.size.h - 4);
+    graphics_context_set_fill_color(
+        ctx, (s_pop_progress < 360) ? GColorYellow : GColorPastelYellow);
+    graphics_fill_rect(ctx, pop_bg, 6, GCornersAll);
+    if (s_pop_progress < 620) {
+      graphics_context_set_stroke_color(ctx, GColorYellow);
+      graphics_context_set_stroke_width(ctx, 1);
+      graphics_draw_round_rect(ctx, pop_bg, 6);
+    }
   }
 #endif
 
@@ -510,24 +548,26 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     draw_animated_checkbox(ctx, box, s_anim_checking, s_anim_progress, selected, theme);
   } else if (is_popping) {
     int16_t pop_size = 18;
-    if (s_pop_progress < 400) {
-      pop_size = (int16_t)(8 + (14 * s_pop_progress) / 400);
-    } else if (s_pop_progress < 750) {
-      pop_size = (int16_t)(22 - (6 * (s_pop_progress - 400)) / 350);
+    if (s_pop_progress < 360) {
+      pop_size = (int16_t)(4 + (20 * s_pop_progress) / 360);
+    } else if (s_pop_progress < 720) {
+      pop_size = (int16_t)(24 - (9 * (s_pop_progress - 360)) / 360);
     } else {
-      pop_size = (int16_t)(16 + (2 * (s_pop_progress - 750)) / 250);
+      pop_size = (int16_t)(15 + (3 * (s_pop_progress - 720)) / 280);
     }
     int16_t cx = box.origin.x + box.size.w / 2;
     int16_t cy = box.origin.y + box.size.h / 2;
     GRect pop_box = GRect(cx - pop_size / 2, cy - pop_size / 2, pop_size, pop_size);
     draw_checkbox(ctx, pop_box, is_checked, selected, theme);
 
-    if (s_pop_progress >= 220 && s_pop_progress <= 650) {
-      GColor dot_c = selected ? GColorWhite : PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack);
+    if (s_pop_progress >= 180 && s_pop_progress <= 760) {
+      GColor dot_c = selected ? GColorWhite : PBL_IF_COLOR_ELSE(GColorYellow, GColorBlack);
       graphics_context_set_fill_color(ctx, dot_c);
-      graphics_fill_circle(ctx, GPoint(cx - 10, cy - 9), 1);
-      graphics_fill_circle(ctx, GPoint(cx + 10, cy - 8), 1);
-      graphics_fill_circle(ctx, GPoint(cx + 9, cy + 9), 1);
+      graphics_fill_circle(ctx, GPoint(cx - 12, cy - 11), 2);
+      graphics_fill_circle(ctx, GPoint(cx + 12, cy - 10), 2);
+      graphics_fill_circle(ctx, GPoint(cx + 11, cy + 11), 2);
+      graphics_fill_circle(ctx, GPoint(cx - 11, cy + 10), 1);
+      graphics_fill_circle(ctx, GPoint(cx + 2, cy - 13), 1);
     }
   } else {
     draw_checkbox(ctx, box, is_checked, selected, theme);
@@ -547,23 +587,27 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
 
   int16_t pop_dx = 0;
   if (is_popping) {
-    if (s_pop_progress < 450) {
-      pop_dx = (int16_t)(5 - (6 * s_pop_progress) / 450);
+    if (s_pop_progress < 420) {
+      pop_dx = (int16_t)(14 - (16 * s_pop_progress) / 420);
     } else {
-      pop_dx = (int16_t)(-1 + (1 * (s_pop_progress - 450)) / 550);
+      pop_dx = (int16_t)(-2 + (2 * (s_pop_progress - 420)) / 580);
     }
   }
 
   int16_t text_x = 36 + pop_dx;
   int16_t text_w = bounds.size.w - 36 - 8;
-  GSize text_size = graphics_text_layout_get_content_size(
-      item->text, font, GRect(0, 0, text_w, bounds.size.h - 4),
-      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
-  int16_t text_y = (bounds.size.h - text_size.h) / 2 - 2;
-  if (text_y < 4) text_y = 4;
+  int16_t text_y = (bounds.size.h - 24) / 2;
+  int16_t strike_w = 0;
 
+  if (is_pusheen || is_animating || is_checked || bounds.size.h > 42) {
+    GSize text_size = graphics_text_layout_get_content_size(
+        item->text, font, GRect(0, 0, text_w, bounds.size.h - 4),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    text_y = (bounds.size.h - text_size.h) / 2 - 2;
+    if (text_y < 4) text_y = 4;
+    strike_w = text_size.w < text_w ? text_size.w : text_w;
+  }
   int16_t strike_y = text_y + 12;
-  int16_t strike_w = text_size.w < text_w ? text_size.w : text_w;
 
   if (is_pusheen) {
     char eaten_buf[MAX_TEXT_LEN];
@@ -595,17 +639,15 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
                          GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     }
 
-    bool chomping = (pusheen_mouth_x <= text_x + strike_w + 6) &&
-                    (pusheen_mouth_x >= text_x - 4);
-    if (chomping && (((s_anim_progress / 45) & 1) == 0)) {
-      int16_t bite_idx = s_anim_progress / 90;
+    bool chomping = (pusheen_mouth_x <= text_x + strike_w + 8) &&
+                    (pusheen_mouth_x >= text_x - 6);
+    if (chomping && (((s_anim_progress / 40) & 1) == 0)) {
+      int16_t bite_idx = s_anim_progress / 80;
       if (bite_idx != s_pusheen_last_bite_idx) {
         s_pusheen_last_bite_idx = bite_idx;
         vibes_enqueue_custom_pattern(s_pusheen_bite_pattern);
       }
     }
-    ui_pusheen_draw(ctx, pusheen_mouth_x, bounds.size.h / 2,
-                    s_anim_progress, chomping, selected);
   } else {
     graphics_draw_text(ctx, item->text, font,
                        GRect(text_x, text_y, text_w, bounds.size.h - text_y - 2),
@@ -620,8 +662,8 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
                               : (((int32_t)(s_anim_progress - 140) * 1000) / 720));
       int16_t cur_w = (int16_t)((strike_w * lp) / 1000);
 #ifdef PBL_COLOR
-      GColor strike_color = selected ? theme.header_bg : GColorDarkGreen;
-      GColor spark_color = selected ? GColorWhite : GColorChromeYellow;
+      GColor strike_color = selected ? theme.header_bg : GColorJaegerGreen;
+      GColor spark_color = selected ? GColorWhite : GColorYellow;
 #else
       GColor strike_color = text_color;
       GColor spark_color = text_color;
@@ -698,12 +740,80 @@ static void toggle_anim_update(Animation *anim, AnimationProgress progress) {
   if (s_menu_layer) {
     layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
   }
+  if (s_anim_pusheen && s_pusheen_layer) {
+    layer_mark_dirty(s_pusheen_layer);
+  }
 }
 
 static void toggle_anim_teardown(Animation *anim) {
   animation_destroy(anim);
   s_toggle_anim = NULL;
+  if (s_pusheen_layer) {
+    layer_mark_dirty(s_pusheen_layer);
+  }
   commit_pending_toggle_anim();
+}
+
+static void pusheen_overlay_update_proc(Layer *layer, GContext *ctx) {
+  if (!s_toggle_anim || !s_anim_pusheen || s_anim_item_idx < 0 || !s_menu_layer) {
+    return;
+  }
+  KeepStore *store = store_get();
+  if (s_anim_item_idx >= (int)store->item_count ||
+      store->items[s_anim_item_idx].hash != s_anim_item_hash) {
+    return;
+  }
+
+  GRect bounds = layer_get_bounds(layer);
+  int16_t y = 0;
+  int16_t found_y = -1;
+  int16_t found_h = 40;
+  uint16_t found_section = 0;
+  uint16_t found_row = 0;
+
+  uint16_t sections = menu_num_sections(s_menu_layer, NULL);
+  for (uint16_t s = 0; s < sections && found_y < 0; s++) {
+    y += menu_header_height(s_menu_layer, s, NULL);
+    uint16_t rows = menu_num_rows(s_menu_layer, s, NULL);
+    for (uint16_t r = 0; r < rows; r++) {
+      MenuIndex mi = MenuIndex(s, r);
+      int16_t rh = menu_cell_height(s_menu_layer, &mi, NULL);
+      if (s == SECTION_UNCHECKED || s == SECTION_CHECKED) {
+        int item_idx = store_find_nth_item_index(s == SECTION_CHECKED, (uint8_t)r);
+        if (item_idx == s_anim_item_idx) {
+          found_y = y;
+          found_h = rh;
+          found_section = s;
+          found_row = r;
+          break;
+        }
+      }
+      y += rh;
+    }
+  }
+  if (found_y < 0) return;
+
+  ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+  int16_t offset_y = scroll_layer_get_content_offset(sl).y;
+  int16_t row_cy = found_y + offset_y + (found_h / 2);
+
+  MenuIndex sel = menu_layer_get_selected_index(s_menu_layer);
+  bool selected = (sel.section == found_section && sel.row == found_row);
+
+  int16_t start_x = bounds.size.w + 10;
+  int16_t end_x = -76;
+  int16_t mouth_x = start_x + (int16_t)(((int32_t)(end_x - start_x) * s_anim_progress) / 1000);
+
+  int16_t text_x = 36;
+  int16_t text_w = bounds.size.w - 36 - 8;
+  GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GSize text_size = graphics_text_layout_get_content_size(
+      store->items[s_anim_item_idx].text, font, GRect(0, 0, text_w, found_h - 4),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  int16_t strike_w = text_size.w < text_w ? text_size.w : text_w;
+  bool chomping = (mouth_x <= text_x + strike_w + 8) && (mouth_x >= text_x - 6);
+
+  ui_pusheen_draw(ctx, mouth_x, row_cy, s_anim_progress, chomping, selected);
 }
 
 static const AnimationImplementation s_toggle_anim_impl = {
@@ -767,8 +877,8 @@ static void activate_list_row(MenuIndex cell_index) {
   s_anim_item_idx = idx;
   s_anim_item_hash = store->items[idx].hash;
   s_anim_checking = (store->items[idx].checked == 0);
-  uint8_t kitty_odds = store->kitty_odds;
-  s_anim_pusheen = (s_anim_checking && kitty_odds > 0 && ((rand() % kitty_odds) == 0));
+  uint16_t bps = store->kitty_chance_bps;
+  s_anim_pusheen = (s_anim_checking && bps > 0 && ((uint16_t)(rand() % 10000) < bps));
   s_pusheen_last_bite_idx = -1;
   s_anim_progress = 0;
 
@@ -915,6 +1025,13 @@ static void hold_delay_timer_cb(void *context) {
   }
 }
 
+static int32_t list_now_ms(void) {
+  time_t s = 0;
+  uint16_t ms = 0;
+  time_ms(&s, &ms);
+  return ((int32_t)(s & 0xFFFFF) * 1000) + (int32_t)ms;
+}
+
 static void list_touch_handler(const TouchEvent *event, void *context) {
   (void)context;
   if (!event || !s_window_alive || !s_menu_layer) return;
@@ -932,9 +1049,20 @@ static void list_touch_handler(const TouchEvent *event, void *context) {
       if (event->y < hdr_h) return;
 
       ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+      GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
+      int16_t total_h = scroll_layer_get_content_size(sl).h;
+      if (total_h <= 0) {
+        total_h = list_total_content_height();
+      }
+      s_touch_min_offset_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
+
       s_touch_start_x = event->x;
       s_touch_start_y = event->y;
       s_touch_start_offset_y = scroll_layer_get_content_offset(sl).y;
+      s_touch_last_offset_y = s_touch_start_offset_y;
+      s_touch_prev_y = event->y;
+      s_touch_prev_ms = list_now_ms();
+      s_touch_vel_px_s = 0;
 
       int16_t content_y = (event->y - hdr_h) - s_touch_start_offset_y;
       s_touch_has_row = hit_test_list_row(content_y, &s_touch_row);
@@ -947,6 +1075,15 @@ static void list_touch_handler(const TouchEvent *event, void *context) {
     }
     case TouchEvent_PositionUpdate: {
       if (!s_touch_active || s_touch_hold_fired) return;
+      int32_t now_ms = list_now_ms();
+      int32_t dt = now_ms - s_touch_prev_ms;
+      if (dt >= 8 && dt <= 200) {
+        int32_t inst_vel = ((int32_t)(event->y - s_touch_prev_y) * 1000) / dt;
+        s_touch_vel_px_s = (s_touch_vel_px_s + (inst_vel * 2)) / 3;
+      }
+      s_touch_prev_y = event->y;
+      s_touch_prev_ms = now_ms;
+
       int16_t dx = event->x - s_touch_start_x;
       int16_t dy = event->y - s_touch_start_y;
       int16_t abs_dx = dx < 0 ? -dx : dx;
@@ -957,25 +1094,42 @@ static void list_touch_handler(const TouchEvent *event, void *context) {
         cancel_touch_hold();
       }
       if (s_touch_dragging) {
-        ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
-        GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
-        int16_t total_h = list_total_content_height();
-        int16_t min_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
         int16_t new_y = s_touch_start_offset_y + dy;
         if (new_y > 0) new_y = 0;
-        if (new_y < min_y) new_y = min_y;
-        scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+        if (new_y < s_touch_min_offset_y) new_y = s_touch_min_offset_y;
+        if (new_y != s_touch_last_offset_y) {
+          s_touch_last_offset_y = new_y;
+          ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+          scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+        }
       }
       break;
     }
     case TouchEvent_Liftoff:
     default: {
+      bool was_dragging = (s_touch_active && s_touch_dragging);
       // Clear s_touch_active before cancel_touch_hold so teardown never triggers on liftoff.
       s_touch_active = false;
       s_touch_dragging = false;
       s_touch_hold_fired = false;
       s_touch_has_row = false;
       cancel_touch_hold();
+
+      if (was_dragging && s_menu_layer) {
+        int32_t abs_vel = s_touch_vel_px_s < 0 ? -s_touch_vel_px_s : s_touch_vel_px_s;
+        if ((list_now_ms() - s_touch_prev_ms) < 120 && abs_vel >= 120) {
+          int32_t glide_dy = (s_touch_vel_px_s * 220) / 1000;
+          if (glide_dy > 260) glide_dy = 260;
+          if (glide_dy < -260) glide_dy = -260;
+          int16_t target_y = (int16_t)(s_touch_last_offset_y + glide_dy);
+          if (target_y > 0) target_y = 0;
+          if (target_y < s_touch_min_offset_y) target_y = s_touch_min_offset_y;
+          if (target_y != s_touch_last_offset_y) {
+            ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+            scroll_layer_set_content_offset(sl, GPoint(0, target_y), true);
+          }
+        }
+      }
       break;
     }
   }
@@ -1021,6 +1175,13 @@ static void window_load(Window *window) {
   menu_layer_set_click_config_onto_window(s_menu_layer, window);
 
   layer_add_child(root, menu_layer_get_layer(s_menu_layer));
+
+  s_pusheen_layer = layer_create(GRect(0, hdr_h, bounds.size.w, bounds.size.h - hdr_h));
+  layer_set_update_proc(s_pusheen_layer, pusheen_overlay_update_proc);
+  layer_add_child(root, s_pusheen_layer);
+
+  recompute_item_heights();
+  menu_layer_reload_data(s_menu_layer);
 
   // If we already have cached unchecked items, jump cursor straight to the first item!
   if (store_count_items(false) > 0) {
@@ -1074,6 +1235,10 @@ static void window_unload(Window *window) {
     s_dictation_session = NULL;
   }
 #endif
+  if (s_pusheen_layer) {
+    layer_destroy(s_pusheen_layer);
+    s_pusheen_layer = NULL;
+  }
   menu_layer_destroy(s_menu_layer);
   s_menu_layer = NULL;
   layer_destroy(s_header_layer);
@@ -1114,6 +1279,7 @@ void ui_list_refresh(void) {
     MenuIndex prev = menu_layer_get_selected_index(s_menu_layer);
     bool list_changed = (store->active_list_hash != s_last_rendered_list_hash);
     bool loaded_first_items = (s_last_rendered_item_count == 0 && store->item_count > 0);
+    recompute_item_heights();
     menu_layer_reload_data(s_menu_layer);
     if ((list_changed || (loaded_first_items && prev.section == SECTION_ACTIONS && prev.row == 0)) &&
         store_count_items(false) > 0) {
@@ -1140,6 +1306,7 @@ void ui_list_refresh(void) {
         animation_set_curve(s_pop_anim, AnimationCurveEaseOut);
         animation_set_implementation(s_pop_anim, &s_pop_anim_impl);
         animation_schedule(s_pop_anim);
+        vibes_enqueue_custom_pattern(s_pop_vibe_pattern);
       } else {
         s_pop_progress = 1000;
         store_clear_pop_items();

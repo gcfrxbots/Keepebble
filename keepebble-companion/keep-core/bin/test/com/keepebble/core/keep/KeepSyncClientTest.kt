@@ -240,4 +240,26 @@ class KeepSyncClientTest {
         val cachedItem = client.getCachedChecklists().first().items.first { it.id == "item-milk" }
         assertFalse(cachedItem.checked)
     }
+
+    @Test
+    fun `KeepColor maps classic Material 3 dark blue and background themes`() {
+        assertEquals(KeepColor.DEFAULT, KeepColor.fromWire("WHITE"))
+        assertEquals(KeepColor.RED, KeepColor.fromWire("CORAL"))
+        assertEquals(KeepColor.ORANGE, KeepColor.fromWire("PEACH"))
+        assertEquals(KeepColor.YELLOW, KeepColor.fromWire("SAND"))
+        assertEquals(KeepColor.GREEN, KeepColor.fromWire("MINT"))
+        assertEquals(KeepColor.TEAL, KeepColor.fromWire("SAGE"))
+        assertEquals(KeepColor.BLUE, KeepColor.fromWire("FOG"))
+        assertEquals(KeepColor.CERULEAN, KeepColor.fromWire("DARK_BLUE"))
+        assertEquals(KeepColor.CERULEAN, KeepColor.fromWire("STORM"))
+        assertEquals(KeepColor.PURPLE, KeepColor.fromWire("DUSK"))
+        assertEquals(KeepColor.PINK, KeepColor.fromWire("BLOSSOM"))
+        assertEquals(KeepColor.BROWN, KeepColor.fromWire("CLAY"))
+        assertEquals(KeepColor.GRAY, KeepColor.fromWire("CHALK"))
+
+        val bgNode = Json.parseToJsonElement(
+            """{"id":"n1","background":{"name":"GROCERY"}}""",
+        ).jsonObject
+        assertEquals(KeepColor.GREEN, KeepColor.fromNode(bgNode))
+    }
 }

@@ -102,16 +102,18 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
-private val KeepYellow = Color(0xFFE0A100)
-private val PebbleNavy = Color(0xFF141A26)
+private val KeepYellow = Color(0xFFF2C200)
+private val PebbleNavy = Color(0xFF1A2230)
 private val KeepScheme = lightColorScheme(
     primary = PebbleNavy,
     onPrimary = Color.White,
     secondary = KeepYellow,
     onSecondary = Color.Black,
-    surface = Color(0xFFEBE8DE),
-    background = Color(0xFFE6E2D6),
+    surface = Color(0xFFF4F2EB),
+    background = Color(0xFFEEECE2),
 )
 
 class MainActivity : ComponentActivity() {
@@ -206,6 +208,24 @@ private fun KeepebbleScreen(
         )
     }
 
+    val triggerManualSync: () -> Unit = {
+        scope.launch {
+            val res = repository.syncNow(forceFull = true)
+            res.onSuccess { fresh ->
+                if (connectedWatches.isNotEmpty() || bridgeEnabled) {
+                    val visible = repository.getWatchVisibleLists(fresh)
+                    val active = repository.resolveActiveList(visible, null)
+                    val latestPrefs = repository.getWatchPreferences()
+                    dispatcher.sendListsAndActiveItems(
+                        visibleLists = visible,
+                        activeList = active,
+                        showChecked = latestPrefs.showCheckedOnWatch,
+                    )
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -227,7 +247,7 @@ private fun KeepebbleScreen(
                 actions = {
                     if (uiState.signedIn) {
                         IconButton(
-                            onClick = { scope.launch { repository.syncNow() } },
+                            onClick = triggerManualSync,
                             enabled = !uiState.syncing,
                         ) {
                             if (uiState.syncing) {
@@ -343,7 +363,7 @@ private fun KeepebbleScreen(
                             }
                         }
                     },
-                    onSyncNow = { scope.launch { repository.syncNow() } },
+                    onSyncNow = triggerManualSync,
                     onSignOut = { scope.launch { repository.signOut() } },
                 )
             }
@@ -436,9 +456,9 @@ private fun KeepebbleScreen(
             // Bottom Easter egg option
             item {
                 KittyIntrusionCard(
-                    kittyOdds = uiState.preferences.kittyIntrusionOdds,
-                    onKittyOddsChange = { odds ->
-                        repository.setKittyIntrusionOdds(odds)
+                    kittyChanceBps = uiState.preferences.kittyChanceBps,
+                    onKittyChanceBpsChange = { bps ->
+                        repository.setKittyChanceBps(bps)
                         scope.launch {
                             dispatcher.sendStatus(PebbleProtocol.STATUS_OK)
                         }
@@ -565,7 +585,7 @@ private fun BackgroundReliabilityCard(
                             "Battery restricted — Android may delay watch syncs"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (batteryUnrestricted) Color(0xFF167330) else MaterialTheme.colorScheme.error,
+                        color = if (batteryUnrestricted) Color(0xFF1B8238) else MaterialTheme.colorScheme.error,
                     )
                 }
             }
@@ -921,7 +941,7 @@ private fun ActiveListPreviewCard(
                         Icon(
                             imageVector = if (item.checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (item.checked) Color(0xFF167330) else Color.Gray,
+                            tint = if (item.checked) Color(0xFF1B8238) else Color.Gray,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(10.dp))
@@ -939,20 +959,28 @@ private fun ActiveListPreviewCard(
 
 @Composable
 private fun KittyIntrusionCard(
-    kittyOdds: Int,
-    onKittyOddsChange: (Int) -> Unit,
+    kittyChanceBps: Int,
+    onKittyChanceBpsChange: (Int) -> Unit,
 ) {
-    val options = remember {
-        listOf(
-            0 to "Off",
-            50 to "On",
-            6 to "Ultra-High",
-        )
+    fun formatPercent(bps: Int): String = when {
+        bps <= 0 -> "0"
+        bps % 100 == 0 -> (bps / 100).toString()
+        bps % 10 == 0 -> String.format(Locale.US, "%.1f", bps / 100.0)
+        else -> String.format(Locale.US, "%.2f", bps / 100.0)
     }
-    val subtitle = when (kittyOdds) {
-        0 -> "Off — disabled"
-        6 -> "Ultra-High — 1/6 chance when marking items off"
-        else -> "On — 1/50 chance when marking items off"
+
+    var textValue by remember { mutableStateOf(formatPercent(kittyChanceBps)) }
+    val parsedTextBps = textValue.toDoubleOrNull()?.let {
+        (it.coerceIn(0.0, 100.0) * 100.0).roundToInt().coerceIn(0, 10000)
+    }
+    if (parsedTextBps != null && parsedTextBps != kittyChanceBps && textValue.isNotEmpty()) {
+        // Keep textValue synchronized when initialized or changed externally
+    }
+
+    val subtitle = if (kittyChanceBps <= 0) {
+        "Off (0%)"
+    } else {
+        "${formatPercent(kittyChanceBps)}% chance when marking items off"
     }
 
     Card(
@@ -968,48 +996,58 @@ private fun KittyIntrusionCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                options.forEach { (odds, label) ->
-                    val selected = when (odds) {
-                        0 -> kittyOdds == 0
-                        6 -> kittyOdds in 1..6
-                        else -> kittyOdds > 6
+            OutlinedTextField(
+                value = textValue,
+                onValueChange = { raw ->
+                    val filtered = buildString {
+                        var seenDot = false
+                        for (ch in raw) {
+                            if (ch.isDigit()) {
+                                append(ch)
+                            } else if (ch == '.' && !seenDot) {
+                                seenDot = true
+                                append(ch)
+                            }
+                        }
                     }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onKittyOddsChange(odds) },
-                        label = {
-                            Text(
-                                text = label,
-                                maxLines = 1,
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = KeepYellow,
-                            selectedLabelColor = Color.Black,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+                    textValue = filtered
+                    val pct = filtered.toDoubleOrNull()
+                    if (pct != null) {
+                        val clamped = pct.coerceIn(0.0, 100.0)
+                        if (pct > 100.0) {
+                            textValue = "100"
+                        }
+                        val newBps = (clamped * 100.0).roundToInt().coerceIn(0, 10000)
+                        if (newBps != kittyChanceBps) {
+                            onKittyChanceBpsChange(newBps)
+                        }
+                    } else if (filtered.isEmpty()) {
+                        if (kittyChanceBps != 0) {
+                            onKittyChanceBpsChange(0)
+                        }
+                    }
+                },
+                label = { Text("Chance (0 – 100%)") },
+                suffix = { Text("%") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
 
 private fun keepColorToCompose(color: KeepColor): Color = when (color) {
-    KeepColor.RED -> Color(0xFFD96B62)
-    KeepColor.ORANGE -> Color(0xFFE09F00)
-    KeepColor.YELLOW -> Color(0xFFE6D645)
-    KeepColor.GREEN -> Color(0xFF9CD95F)
-    KeepColor.TEAL -> Color(0xFF6CD9C2)
-    KeepColor.BLUE -> Color(0xFF8CCCE0)
-    KeepColor.CERULEAN -> Color(0xFF7CA6E8)
-    KeepColor.PURPLE -> Color(0xFFB884E6)
-    KeepColor.PINK -> Color(0xFFE89EC7)
-    KeepColor.BROWN -> Color(0xFFC7A47D)
-    KeepColor.GRAY -> Color(0xFFC2C6CC)
+    KeepColor.RED -> Color(0xFFE57B73)
+    KeepColor.ORANGE -> Color(0xFFEDAA1C)
+    KeepColor.YELLOW -> Color(0xFFF2DF52)
+    KeepColor.GREEN -> Color(0xFFB2E673)
+    KeepColor.TEAL -> Color(0xFF85E8D4)
+    KeepColor.BLUE -> Color(0xFFA6DCF0)
+    KeepColor.CERULEAN -> Color(0xFF93B8F2)
+    KeepColor.PURPLE -> Color(0xFFC698F2)
+    KeepColor.PINK -> Color(0xFFF2B3D6)
+    KeepColor.BROWN -> Color(0xFFD6B591)
+    KeepColor.GRAY -> Color(0xFFD3D7DC)
     KeepColor.DEFAULT -> KeepYellow
 }

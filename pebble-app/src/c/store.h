@@ -38,14 +38,14 @@ typedef struct {
   char status_message[MAX_STATUS_LEN];
 
   uint16_t sync_interval_sec;
-  uint8_t kitty_odds;
+  uint16_t kitty_chance_bps;
 } KeepStore;
 
 void store_init(void);
 void store_save_cache(void);
 KeepStore *store_get(void);
 void store_set_sync_interval(uint16_t seconds);
-void store_set_kitty_odds(uint8_t odds);
+void store_set_kitty_chance_bps(uint16_t bps);
 
 // Live-sync pop animation helpers
 bool store_is_item_popping(uint32_t item_hash);

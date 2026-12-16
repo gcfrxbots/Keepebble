@@ -5,7 +5,7 @@
 #define PERSIST_KEY_HEADER     1
 #define PERSIST_KEY_LISTS_META 2
 #define PERSIST_KEY_SYNC_INTERVAL 3
-#define PERSIST_KEY_KITTY_ODDS 4
+#define PERSIST_KEY_KITTY_CHANCE_BPS 5
 #define PERSIST_KEY_ITEMS_BASE 10
 #define PERSIST_KEY_LISTS_BASE 50
 #define PERSIST_MAGIC          0x504B4531UL  // "PKE1"
@@ -94,10 +94,8 @@ static uint16_t normalize_sync_interval(uint16_t seconds) {
   return seconds;
 }
 
-static uint8_t normalize_kitty_odds(uint8_t odds) {
-  if (odds == 0) return 0;
-  if (odds <= 6) return 6;
-  return 50;
+static uint16_t normalize_kitty_bps(uint16_t bps) {
+  return (bps > 10000) ? 10000 : bps;
 }
 
 static void safe_copy(char *dst, size_t dst_size, const char *src) {
@@ -231,7 +229,7 @@ void store_init(void) {
   s_store.active_color_id = KEEP_COLOR_YELLOW;
   s_store.sync_status = STATUS_SYNCING;
   s_store.sync_interval_sec = 15;
-  s_store.kitty_odds = 50;
+  s_store.kitty_chance_bps = 200;
   s_pop_count = 0;
   s_pop_seq = 0;
   s_active_list_loaded = false;
@@ -242,10 +240,10 @@ void store_init(void) {
       s_store.sync_interval_sec = normalize_sync_interval((uint16_t)saved_interval);
     }
   }
-  if (persist_exists(PERSIST_KEY_KITTY_ODDS)) {
-    int32_t saved_kitty = persist_read_int(PERSIST_KEY_KITTY_ODDS);
-    if (saved_kitty >= 0 && saved_kitty <= 255) {
-      s_store.kitty_odds = normalize_kitty_odds((uint8_t)saved_kitty);
+  if (persist_exists(PERSIST_KEY_KITTY_CHANCE_BPS)) {
+    int32_t saved_kitty = persist_read_int(PERSIST_KEY_KITTY_CHANCE_BPS);
+    if (saved_kitty >= 0 && saved_kitty <= 10000) {
+      s_store.kitty_chance_bps = normalize_kitty_bps((uint16_t)saved_kitty);
     }
   }
 
@@ -316,11 +314,11 @@ void store_set_sync_interval(uint16_t seconds) {
   }
 }
 
-void store_set_kitty_odds(uint8_t odds) {
-  uint8_t norm = normalize_kitty_odds(odds);
-  if (s_store.kitty_odds != norm) {
-    s_store.kitty_odds = norm;
-    persist_write_int(PERSIST_KEY_KITTY_ODDS, (int32_t)norm);
+void store_set_kitty_chance_bps(uint16_t bps) {
+  uint16_t norm = normalize_kitty_bps(bps);
+  if (s_store.kitty_chance_bps != norm) {
+    s_store.kitty_chance_bps = norm;
+    persist_write_int(PERSIST_KEY_KITTY_CHANCE_BPS, (int32_t)norm);
   }
 }
 

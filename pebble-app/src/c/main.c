@@ -56,7 +56,7 @@ static void on_comm_update(void) {
         store->sync_status == STATUS_ERROR ||
         store->sync_status == STATUS_AUTH_REQUIRED) {
       s_awaiting_initial_sync = false;
-      ui_loading_hide();
+      ui_loading_notify_sync_done();
     }
   }
   ui_list_refresh();
@@ -115,15 +115,14 @@ static void init(void) {
   comm_init();
   comm_set_update_callback(on_comm_update);
   comm_set_error_callback(on_comm_error);
+  KeepStore *store = store_get();
+  comm_send_init(store->active_list_hash);
   ui_picker_init();
   ui_list_push(false);
-  KeepStore *store = store_get();
-  bool should_show_loading = connection_service_peek_pebble_app_connection();
-  if (should_show_loading) {
+  if (connection_service_peek_pebble_app_connection()) {
     s_awaiting_initial_sync = true;
     ui_loading_show(on_loading_cancel);
   }
-  comm_send_init(store->active_list_hash);
   reschedule_auto_refresh_timer(true);
 }
 

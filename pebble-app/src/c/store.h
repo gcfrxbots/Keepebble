@@ -1,0 +1,60 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "protocol.h"
+
+typedef struct {
+  uint32_t hash;
+  uint8_t color_id;
+  uint8_t unchecked_count;
+  char title[MAX_TITLE_LEN];
+} KeepListMeta;
+
+typedef struct {
+  uint32_t hash;
+  uint8_t checked;
+  char text[MAX_TEXT_LEN];
+} KeepItem;
+
+typedef struct {
+  KeepListMeta lists[MAX_LISTS];
+  uint8_t list_count;
+
+  uint32_t active_list_hash;
+  uint8_t active_color_id;
+  char active_title[MAX_TITLE_LEN];
+
+  KeepItem items[MAX_ITEMS];
+  uint8_t item_count;
+  uint8_t expected_item_count;
+
+  uint16_t list_seq;
+  uint16_t item_seq;
+
+  uint8_t sync_status;
+  char status_message[MAX_STATUS_LEN];
+} KeepStore;
+
+void store_init(void);
+void store_save_cache(void);
+KeepStore *store_get(void);
+
+// Incoming phone updates (return true when an atomic batch commits to live store)
+bool store_apply_list_meta(uint16_t seq, uint8_t index, uint8_t total,
+                           uint32_t list_hash, uint8_t color_id,
+                           uint8_t unchecked_count, const char *title);
+bool store_begin_items(uint16_t seq, uint32_t list_hash, uint8_t color_id,
+                       uint8_t item_count, const char *title, bool is_preload);
+bool store_apply_item(uint16_t seq, uint32_t list_hash, uint8_t index,
+                      uint8_t total, uint32_t item_hash, bool checked,
+                      const char *text);
+bool store_flush_staging_if_any(void);
+void store_set_status(uint8_t status, const char *message);
+
+// Local queries & optimistic updates
+uint8_t store_count_items(bool checked_filter);
+int store_find_nth_item_index(bool checked_filter, uint8_t n);
+void store_select_list_optimistic(uint8_t list_index);
+bool store_toggle_item_at(int item_index);
+void store_insert_optimistic_item(const char *text);

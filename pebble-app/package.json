@@ -1,0 +1,41 @@
+{
+  "name": "keepebble",
+  "author": "Keepebble",
+  "version": "1.0.0",
+  "keywords": [
+    "pebble-app",
+    "google-keep",
+    "shopping-list"
+  ],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Keepebble",
+    "uuid": "8c4a2e10-7b3d-4f6a-9c5e-1d8a3f7b2e01",
+    "sdkVersion": "3",
+    "enableMultiJS": false,
+    "targetPlatforms": [
+      "emery",
+      "basalt",
+      "chalk",
+      "diorite"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "companionApp": {
+      "android": {
+        "url": "https://github.com/keepebble/keepebble",
+        "apps": [
+          {
+            "package": "com.keepebble.companion"
+          }
+        ]
+      }
+    },
+    "messageKeys": [],
+    "resources": {
+      "media": []
+    }
+  }
+}

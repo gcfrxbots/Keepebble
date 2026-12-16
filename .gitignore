@@ -1,0 +1,22 @@
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Gradle / Android
+keepebble-companion/.gradle/
+keepebble-companion/build/
+keepebble-companion/*/build/
+keepebble-companion/local.properties
+keepebble-companion/captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Pebble SDK
+pebble-app/build/
+pebble-app/node_modules/
+pebble-app/.waf*
+pebble-app/.lock-waf*

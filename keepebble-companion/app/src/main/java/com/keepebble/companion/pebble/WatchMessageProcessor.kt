@@ -123,7 +123,8 @@ class WatchMessageProcessor(
             }
             PebbleProtocol.MSG_W2P_ADD_ITEM -> {
                 val listHash = data.getUInt(PebbleProtocol.KEY_LIST_HASH) ?: 0u
-                val text = data.getText(PebbleProtocol.KEY_TEXT)?.trim().orEmpty()
+                val rawText = data.getText(PebbleProtocol.KEY_TEXT).orEmpty()
+                val text = sanitizeVoiceText(rawText)
                 if (text.isEmpty()) return
 
                 repository.addItemByListHash(listHash, text)
@@ -370,6 +371,15 @@ class WatchMessageProcessor(
 
     companion object {
         private const val TAG = "WatchMessageProcessor"
+        private val PUNCTUATION_REGEX = Regex("\\p{P}")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        fun sanitizeVoiceText(raw: String): String = raw
+            .replace('-', ' ')
+            .replace('/', ' ')
+            .replace(PUNCTUATION_REGEX, "")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
 
         fun PebbleDictionary.getUInt(key: UInt): UInt? = when (val item = this[key]) {
             is PebbleDictionaryItem.UInt8 -> item.value.toUInt()

@@ -18,6 +18,8 @@
 #define KEY_STATUS          11
 #define KEY_SEQ             12
 #define KEY_LIST_HASH       13
+#define KEY_SYNC_INTERVAL   14
+#define KEY_KITTY_ODDS      15
 
 // Watch -> Phone opcodes
 #define MSG_W2P_INIT        1

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "protocol.h"
 
+#define MAX_POP_ITEMS 8
+
 typedef struct {
   uint32_t hash;
   uint8_t color_id;
@@ -34,11 +36,22 @@ typedef struct {
 
   uint8_t sync_status;
   char status_message[MAX_STATUS_LEN];
+
+  uint16_t sync_interval_sec;
+  uint8_t kitty_odds;
 } KeepStore;
 
 void store_init(void);
 void store_save_cache(void);
 KeepStore *store_get(void);
+void store_set_sync_interval(uint16_t seconds);
+void store_set_kitty_odds(uint8_t odds);
+
+// Live-sync pop animation helpers
+bool store_is_item_popping(uint32_t item_hash);
+uint8_t store_get_pop_count(void);
+uint32_t store_get_pop_seq(void);
+void store_clear_pop_items(void);
 
 // Incoming phone updates (return true when an atomic batch commits to live store)
 bool store_apply_list_meta(uint16_t seq, uint8_t index, uint8_t total,

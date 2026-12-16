@@ -1,4 +1,5 @@
 #include <pebble.h>
+#include <stdlib.h>
 #include "comm.h"
 #include "store.h"
 #include "ui_header.h"
@@ -6,21 +7,43 @@
 #include "ui_picker.h"
 #include "ui_popup.h"
 
-#define AUTO_REFRESH_INTERVAL_MS 15000
-
 static AppTimer *s_auto_refresh_timer = NULL;
 static bool s_popup_dismissed = false;
+static uint16_t s_scheduled_interval_sec = 0xFFFF;
+
+static void auto_refresh_timer_cb(void *context);
+
+static void reschedule_auto_refresh_timer(bool force) {
+  uint16_t sec = store_get()->sync_interval_sec;
+  if (!force && sec == s_scheduled_interval_sec) {
+    return;
+  }
+  if (s_auto_refresh_timer) {
+    app_timer_cancel(s_auto_refresh_timer);
+    s_auto_refresh_timer = NULL;
+  }
+  s_scheduled_interval_sec = sec;
+  if (sec > 0) {
+    s_auto_refresh_timer = app_timer_register((uint32_t)sec * 1000UL, auto_refresh_timer_cb, NULL);
+  }
+}
 
 static void auto_refresh_timer_cb(void *context) {
   (void)context;
-  s_auto_refresh_timer = app_timer_register(AUTO_REFRESH_INTERVAL_MS, auto_refresh_timer_cb, NULL);
+  s_auto_refresh_timer = NULL;
   KeepStore *store = store_get();
+  uint16_t sec = store->sync_interval_sec;
+  s_scheduled_interval_sec = sec;
+  if (sec > 0) {
+    s_auto_refresh_timer = app_timer_register((uint32_t)sec * 1000UL, auto_refresh_timer_cb, NULL);
+  }
   if (store->sync_status != STATUS_SYNCING && store->sync_status != STATUS_AUTH_REQUIRED) {
     comm_send_silent_refresh(store->active_list_hash);
   }
 }
 
 static void on_comm_update(void) {
+  reschedule_auto_refresh_timer(false);
   ui_list_refresh();
   ui_picker_refresh();
 }
@@ -69,6 +92,7 @@ static void on_comm_error(CommErrorType error, bool force_show) {
 }
 
 static void init(void) {
+  srand((unsigned int)time(NULL));
   store_init();
   comm_init();
   comm_set_update_callback(on_comm_update);
@@ -76,7 +100,7 @@ static void init(void) {
   ui_picker_init();
   ui_list_push(false);
   comm_send_init(store_get()->active_list_hash);
-  s_auto_refresh_timer = app_timer_register(AUTO_REFRESH_INTERVAL_MS, auto_refresh_timer_cb, NULL);
+  reschedule_auto_refresh_timer(true);
 }
 
 static void deinit(void) {

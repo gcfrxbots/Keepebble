@@ -9,6 +9,13 @@ static char s_message[80];
 static PopupCallback s_on_retry = NULL;
 static PopupCallback s_on_dismiss = NULL;
 static bool s_action_handled = false;
+#if PBL_API_EXISTS(touch_service_subscribe)
+static GRect s_retry_pill_rect = { .origin = { 0, 0 }, .size = { 0, 0 } };
+static bool s_touch_active = false;
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static bool s_touch_moved = false;
+#endif
 
 static void safe_copy(char *dst, size_t dst_size, const char *src) {
   if (!dst || dst_size == 0) return;
@@ -38,7 +45,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   // Top Keep-yellow banner inside card
   int16_t hdr_h = (card.size.h >= 180) ? 42 : 30;
   GRect banner = GRect(card.origin.x, card.origin.y, card.size.w, hdr_h);
-  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorIcterine, GColorBlack));
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack));
   graphics_fill_rect(ctx, banner, corner_r, GCornersTop);
 #ifdef PBL_COLOR
   graphics_context_set_fill_color(ctx, GColorBlack);
@@ -82,6 +89,9 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   // "Retry" pill button
   int16_t pill_w = card.size.w - 36;
   GRect pill = GRect(card.origin.x + (card.size.w - pill_w) / 2, pill_y, pill_w, pill_h);
+#if PBL_API_EXISTS(touch_service_subscribe)
+  s_retry_pill_rect = pill;
+#endif
   graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorOxfordBlue, GColorBlack));
   graphics_fill_rect(ctx, pill, 7, GCornersAll);
   graphics_context_set_text_color(ctx, GColorWhite);
@@ -96,9 +106,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
-static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
-  (void)recognizer;
-  (void)context;
+static void trigger_retry_action(void) {
   PopupCallback cb = s_on_retry;
   s_action_handled = true;
   if (s_popup_window) {
@@ -107,6 +115,12 @@ static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
   if (cb) {
     cb();
   }
+}
+
+static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
+  (void)recognizer;
+  (void)context;
+  trigger_retry_action();
 }
 
 static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
@@ -135,6 +149,43 @@ static void popup_click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_DOWN, noop_click_cb);
 }
 
+#if PBL_API_EXISTS(touch_service_subscribe)
+static void popup_touch_handler(const TouchEvent *event, void *context) {
+  (void)context;
+  if (!event) return;
+  switch (event->type) {
+    case TouchEvent_Touchdown:
+      s_touch_active = !event->non_navigational;
+      s_touch_moved = false;
+      s_touch_start_x = event->x;
+      s_touch_start_y = event->y;
+      break;
+    case TouchEvent_PositionUpdate:
+      if (s_touch_active) {
+        int16_t dx = event->x - s_touch_start_x;
+        int16_t dy = event->y - s_touch_start_y;
+        if ((dx < 0 ? -dx : dx) >= 10 || (dy < 0 ? -dy : dy) >= 10) {
+          s_touch_moved = true;
+        }
+      }
+      break;
+    case TouchEvent_Liftoff: {
+      bool tap = s_touch_active && !s_touch_moved;
+      s_touch_active = false;
+      s_touch_moved = false;
+      if (tap && grect_contains_point(&s_retry_pill_rect, &GPoint(event->x, event->y))) {
+        trigger_retry_action();
+      }
+      break;
+    }
+    default:
+      s_touch_active = false;
+      s_touch_moved = false;
+      break;
+  }
+}
+#endif
+
 static void popup_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
@@ -144,8 +195,31 @@ static void popup_window_load(Window *window) {
   s_action_handled = false;
 }
 
+static void popup_window_appear(Window *window) {
+  (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  s_touch_active = false;
+  s_touch_moved = false;
+  touch_service_subscribe(popup_touch_handler, NULL);
+#endif
+}
+
+static void popup_window_disappear(Window *window) {
+  (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  s_touch_active = false;
+  s_touch_moved = false;
+  touch_service_unsubscribe();
+#endif
+}
+
 static void popup_window_unload(Window *window) {
   (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  s_touch_active = false;
+  s_touch_moved = false;
+  touch_service_unsubscribe();
+#endif
   if (s_canvas_layer) {
     layer_destroy(s_canvas_layer);
     s_canvas_layer = NULL;
@@ -162,9 +236,14 @@ void ui_popup_show(const char *title, const char *message,
 
   if (!s_popup_window) {
     s_popup_window = window_create();
+#if PBL_API_EXISTS(window_set_touch_bridge_disabled)
+    window_set_touch_bridge_disabled(s_popup_window, true);
+#endif
     window_set_click_config_provider(s_popup_window, popup_click_config_provider);
     window_set_window_handlers(s_popup_window, (WindowHandlers){
       .load = popup_window_load,
+      .appear = popup_window_appear,
+      .disappear = popup_window_disappear,
       .unload = popup_window_unload,
     });
   }

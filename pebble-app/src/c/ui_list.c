@@ -5,8 +5,10 @@
 #include "store.h"
 #include "ui_header.h"
 #include "ui_picker.h"
+#include "ui_pusheen.h"
 #include <pebble.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -20,15 +22,42 @@ static Layer *s_header_layer = NULL;
 static MenuLayer *s_menu_layer = NULL;
 
 #define TOGGLE_ANIM_DURATION_MS 340
+#define PUSHEEN_ANIM_DURATION_MS 2600
+#define POP_ANIM_DURATION_MS 360
+#define TOUCH_DRAG_SLOP_PX 10
+#define TOUCH_HOLD_FEEDBACK_DELAY_MS 110
+#define TOUCH_HOLD_ANIM_DURATION_MS 340
 
 static int s_anim_item_idx = -1;
 static uint32_t s_anim_item_hash = 0;
 static bool s_anim_checking = true;
+static bool s_anim_pusheen = false;
+static int16_t s_pusheen_last_bite_idx = -1;
 static int16_t s_anim_progress = 0;
 static Animation *s_toggle_anim = NULL;
+
+static Animation *s_pop_anim = NULL;
+static int16_t s_pop_progress = 1000;
+static uint32_t s_last_pop_seq = 0;
+
 static bool s_window_alive = false;
 static uint32_t s_last_rendered_list_hash = 0;
 static uint8_t s_last_rendered_item_count = 0;
+
+#if PBL_API_EXISTS(touch_service_subscribe)
+static bool s_touch_active = false;
+static bool s_touch_dragging = false;
+static bool s_touch_hold_fired = false;
+static bool s_touch_has_row = false;
+static MenuIndex s_touch_row = { .section = 0, .row = 0 };
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static int16_t s_touch_start_offset_y = 0;
+static AppTimer *s_hold_delay_timer = NULL;
+static Animation *s_hold_anim = NULL;
+static int16_t s_hold_progress = 0;
+static bool s_hold_anim_finished = false;
+#endif
 
 #ifdef PBL_MICROPHONE
 static DictationSession *s_dictation_session = NULL;
@@ -46,6 +75,18 @@ static const VibePattern s_check_vibe_pattern = {
   .num_segments = ARRAY_LENGTH(s_check_vibe_segments),
 };
 
+static const uint32_t s_pusheen_vibe_segments[] = { 180 };
+static const VibePattern s_pusheen_vibe_pattern = {
+  .durations = s_pusheen_vibe_segments,
+  .num_segments = ARRAY_LENGTH(s_pusheen_vibe_segments),
+};
+
+static const uint32_t s_pusheen_bite_segments[] = { 18 };
+static const VibePattern s_pusheen_bite_pattern = {
+  .durations = s_pusheen_bite_segments,
+  .num_segments = ARRAY_LENGTH(s_pusheen_bite_segments),
+};
+
 static bool is_auth_or_empty_error_state(void) {
   KeepStore *store = store_get();
   return (store->sync_status == STATUS_AUTH_REQUIRED) ||
@@ -53,20 +94,46 @@ static bool is_auth_or_empty_error_state(void) {
 }
 
 #ifdef PBL_MICROPHONE
+static void sanitize_voice_text(char *buf) {
+  if (!buf) return;
+  size_t r = 0;
+  size_t w = 0;
+  bool prev_space = true;
+  while (buf[r] != '\0') {
+    unsigned char c = (unsigned char)buf[r++];
+    if (c >= 0x80) {
+      buf[w++] = (char)c;
+      prev_space = false;
+    } else if (c == '-' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      if (!prev_space) {
+        buf[w++] = ' ';
+        prev_space = true;
+      }
+    } else if ((c >= 33 && c <= 47) || (c >= 58 && c <= 64) ||
+               (c >= 91 && c <= 96) || (c >= 123 && c <= 126)) {
+      // Strip ASCII punctuation
+    } else {
+      buf[w++] = (char)c;
+      prev_space = false;
+    }
+  }
+  if (w > 0 && buf[w - 1] == ' ') {
+    w--;
+  }
+  buf[w] = '\0';
+}
+
 static void dictation_cb(DictationSession *session, DictationSessionStatus status,
                          char *transcription, void *context) {
   (void)session;
   (void)context;
 
   if (status == DictationSessionStatusSuccess && transcription && transcription[0] != '\0') {
-    // Trim leading/trailing whitespace
-    char *clean = transcription;
-    while (*clean == ' ' || *clean == '\t') clean++;
-    size_t len = strlen(clean);
-    while (len > 0 && (clean[len - 1] == ' ' || clean[len - 1] == '\t')) {
-      clean[--len] = '\0';
-    }
-    if (len > 0) {
+    char clean[MAX_TEXT_LEN];
+    strncpy(clean, transcription, sizeof(clean) - 1);
+    clean[sizeof(clean) - 1] = '\0';
+    sanitize_voice_text(clean);
+    if (clean[0] != '\0') {
       KeepStore *store = store_get();
       store_insert_optimistic_item(clean);
       store_set_status(STATUS_SYNCING, "Adding...");
@@ -100,7 +167,7 @@ static void start_voice_add(void) {
 static void draw_checkbox(GContext *ctx, GRect box, bool checked, bool selected, KeepTheme theme) {
   if (checked) {
 #ifdef PBL_COLOR
-    graphics_context_set_fill_color(ctx, GColorJaegerGreen);
+    graphics_context_set_fill_color(ctx, GColorDarkGreen);
 #else
     graphics_context_set_fill_color(ctx, selected ? GColorWhite : GColorBlack);
 #endif
@@ -147,7 +214,7 @@ static void draw_animated_checkbox(GContext *ctx, GRect box, bool checking, int1
   }
 
 #ifdef PBL_COLOR
-  graphics_context_set_fill_color(ctx, GColorJaegerGreen);
+  graphics_context_set_fill_color(ctx, GColorDarkGreen);
 #else
   graphics_context_set_fill_color(ctx, selected ? GColorWhite : GColorBlack);
 #endif
@@ -214,6 +281,33 @@ static void header_update_proc(Layer *layer, GContext *ctx) {
   }
 
   ui_header_draw(ctx, bounds, theme.header_bg, theme.header_fg, store->active_title, badge);
+}
+
+static void draw_touch_hold_bar(GContext *ctx, GRect bounds, const MenuIndex *cell_index,
+                                bool selected, KeepTheme theme) {
+#if PBL_API_EXISTS(touch_service_subscribe)
+  if (!s_hold_anim || !s_touch_has_row || !cell_index || s_hold_progress <= 0) return;
+  if (cell_index->section != s_touch_row.section || cell_index->row != s_touch_row.row) return;
+
+  int16_t bar_w = (int16_t)(((int32_t)bounds.size.w * s_hold_progress) / 1000);
+  if (bar_w <= 0) return;
+  if (bar_w > bounds.size.w) bar_w = bounds.size.w;
+
+#ifdef PBL_COLOR
+  GColor bar_color = selected ? theme.header_bg : theme.accent;
+#else
+  (void)theme;
+  GColor bar_color = selected ? GColorWhite : GColorBlack;
+#endif
+  graphics_context_set_fill_color(ctx, bar_color);
+  graphics_fill_rect(ctx, GRect(0, bounds.size.h - 3, bar_w, 3), 0, GCornerNone);
+#else
+  (void)ctx;
+  (void)bounds;
+  (void)cell_index;
+  (void)selected;
+  (void)theme;
+#endif
 }
 
 static uint16_t menu_num_sections(MenuLayer *menu_layer, void *context) {
@@ -350,6 +444,7 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     graphics_draw_text(ctx, "Add by voice", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                        GRect(38, cy - 12, bounds.size.w - 46, 24),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    draw_touch_hold_bar(ctx, bounds, cell_index, selected, theme);
     return;
   }
 
@@ -361,7 +456,7 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
                           : "All done!";
     const char *hint = (store->sync_status == STATUS_SYNCING && store->item_count == 0)
                            ? "Fetching your list"
-                           : "Hold Select to add";
+                           : "Hold Select or tap-hold to add";
     graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
     graphics_draw_text(ctx, msg, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                        GRect(10, cy - 22, bounds.size.w - 20, 26),
@@ -372,6 +467,7 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     graphics_draw_text(ctx, hint, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(10, cy + 6, bounds.size.w - 20, 18),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    draw_touch_hold_bar(ctx, bounds, cell_index, selected, theme);
     return;
   }
 
@@ -382,12 +478,57 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
   KeepItem *item = &store->items[idx];
   bool is_checked = item->checked != 0;
   bool is_animating = (s_anim_item_idx == idx && item->hash == s_anim_item_hash);
+  bool is_popping = (!is_animating && s_pop_anim != NULL && store_is_item_popping(item->hash));
+  bool is_pusheen = (is_animating && s_anim_pusheen);
 
-  // Custom rounded checkbox on left
+  int16_t pusheen_mouth_x = bounds.size.w + 8;
+  if (is_pusheen) {
+    int16_t start_x = bounds.size.w + 8;
+    int16_t end_x = -42;
+    pusheen_mouth_x = start_x + (int16_t)(((int32_t)(end_x - start_x) * s_anim_progress) / 1000);
+  }
+
+#ifdef PBL_COLOR
+  if (is_popping && !selected && s_pop_progress < 750) {
+    int16_t inset = (s_pop_progress < 350)
+                        ? (int16_t)(5 - (s_pop_progress * 4) / 350)
+                        : (int16_t)(1 + ((s_pop_progress - 350) * 4) / 400);
+    if (inset < 1) inset = 1;
+    graphics_context_set_fill_color(ctx, GColorPastelYellow);
+    graphics_fill_rect(ctx,
+                       GRect(inset, 2, bounds.size.w - (inset * 2), bounds.size.h - 4),
+                       6, GCornersAll);
+  }
+#endif
+
+  // Custom rounded checkbox on left (or pop-scaled during live-sync arrival)
   int16_t box_size = 18;
   GRect box = GRect(10, (bounds.size.h - box_size) / 2, box_size, box_size);
-  if (is_animating) {
+  if (is_pusheen) {
+    draw_checkbox(ctx, box, pusheen_mouth_x <= 22, selected, theme);
+  } else if (is_animating) {
     draw_animated_checkbox(ctx, box, s_anim_checking, s_anim_progress, selected, theme);
+  } else if (is_popping) {
+    int16_t pop_size = 18;
+    if (s_pop_progress < 400) {
+      pop_size = (int16_t)(8 + (14 * s_pop_progress) / 400);
+    } else if (s_pop_progress < 750) {
+      pop_size = (int16_t)(22 - (6 * (s_pop_progress - 400)) / 350);
+    } else {
+      pop_size = (int16_t)(16 + (2 * (s_pop_progress - 750)) / 250);
+    }
+    int16_t cx = box.origin.x + box.size.w / 2;
+    int16_t cy = box.origin.y + box.size.h / 2;
+    GRect pop_box = GRect(cx - pop_size / 2, cy - pop_size / 2, pop_size, pop_size);
+    draw_checkbox(ctx, pop_box, is_checked, selected, theme);
+
+    if (s_pop_progress >= 220 && s_pop_progress <= 650) {
+      GColor dot_c = selected ? GColorWhite : PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack);
+      graphics_context_set_fill_color(ctx, dot_c);
+      graphics_fill_circle(ctx, GPoint(cx - 10, cy - 9), 1);
+      graphics_fill_circle(ctx, GPoint(cx + 10, cy - 8), 1);
+      graphics_fill_circle(ctx, GPoint(cx + 9, cy + 9), 1);
+    }
   } else {
     draw_checkbox(ctx, box, is_checked, selected, theme);
   }
@@ -404,22 +545,73 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
 #endif
   graphics_context_set_text_color(ctx, text_color);
 
-  int16_t text_x = 36;
-  int16_t text_w = bounds.size.w - text_x - 8;
+  int16_t pop_dx = 0;
+  if (is_popping) {
+    if (s_pop_progress < 450) {
+      pop_dx = (int16_t)(5 - (6 * s_pop_progress) / 450);
+    } else {
+      pop_dx = (int16_t)(-1 + (1 * (s_pop_progress - 450)) / 550);
+    }
+  }
+
+  int16_t text_x = 36 + pop_dx;
+  int16_t text_w = bounds.size.w - 36 - 8;
   GSize text_size = graphics_text_layout_get_content_size(
       item->text, font, GRect(0, 0, text_w, bounds.size.h - 4),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
   int16_t text_y = (bounds.size.h - text_size.h) / 2 - 2;
   if (text_y < 4) text_y = 4;
 
-  graphics_draw_text(ctx, item->text, font,
-                     GRect(text_x, text_y, text_w, bounds.size.h - text_y - 2),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
   int16_t strike_y = text_y + 12;
   int16_t strike_w = text_size.w < text_w ? text_size.w : text_w;
 
-  if (is_animating) {
+  if (is_pusheen) {
+    char eaten_buf[MAX_TEXT_LEN];
+    strncpy(eaten_buf, item->text, sizeof(eaten_buf) - 1);
+    eaten_buf[sizeof(eaten_buf) - 1] = '\0';
+
+    if (pusheen_mouth_x <= text_x) {
+      eaten_buf[0] = '\0';
+    } else if (pusheen_mouth_x < text_x + strike_w) {
+      int16_t remain_w = pusheen_mouth_x - text_x;
+      size_t len = strlen(eaten_buf);
+      while (len > 0) {
+        GSize cur_sz = graphics_text_layout_get_content_size(
+            eaten_buf, font, GRect(0, 0, text_w, bounds.size.h - 4),
+            GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+        if (cur_sz.w <= remain_w) break;
+        // Trim one UTF-8 character from the right
+        len--;
+        while (len > 0 && (((unsigned char)eaten_buf[len]) & 0xC0) == 0x80) {
+          len--;
+        }
+        eaten_buf[len] = '\0';
+      }
+    }
+
+    if (eaten_buf[0] != '\0') {
+      graphics_draw_text(ctx, eaten_buf, font,
+                         GRect(text_x, text_y, text_w, bounds.size.h - text_y - 2),
+                         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    }
+
+    bool chomping = (pusheen_mouth_x <= text_x + strike_w + 6) &&
+                    (pusheen_mouth_x >= text_x - 4);
+    if (chomping && (((s_anim_progress / 45) & 1) == 0)) {
+      int16_t bite_idx = s_anim_progress / 90;
+      if (bite_idx != s_pusheen_last_bite_idx) {
+        s_pusheen_last_bite_idx = bite_idx;
+        vibes_enqueue_custom_pattern(s_pusheen_bite_pattern);
+      }
+    }
+    ui_pusheen_draw(ctx, pusheen_mouth_x, bounds.size.h / 2,
+                    s_anim_progress, chomping, selected);
+  } else {
+    graphics_draw_text(ctx, item->text, font,
+                       GRect(text_x, text_y, text_w, bounds.size.h - text_y - 2),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+    if (is_animating) {
     if (s_anim_checking) {
       int32_t lp = (s_anim_progress <= 140)
                        ? 0
@@ -428,7 +620,7 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
                               : (((int32_t)(s_anim_progress - 140) * 1000) / 720));
       int16_t cur_w = (int16_t)((strike_w * lp) / 1000);
 #ifdef PBL_COLOR
-      GColor strike_color = selected ? theme.header_bg : GColorJaegerGreen;
+      GColor strike_color = selected ? theme.header_bg : GColorDarkGreen;
       GColor spark_color = selected ? GColorWhite : GColorChromeYellow;
 #else
       GColor strike_color = text_color;
@@ -475,6 +667,9 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cel
     graphics_context_set_stroke_width(ctx, 1);
     graphics_draw_line(ctx, GPoint(text_x, strike_y), GPoint(text_x + strike_w, strike_y));
   }
+  }
+
+  draw_touch_hold_bar(ctx, bounds, cell_index, selected, theme);
 }
 
 static void commit_pending_toggle_anim(void) {
@@ -483,6 +678,8 @@ static void commit_pending_toggle_anim(void) {
   uint32_t hash = s_anim_item_hash;
   s_anim_item_idx = -1;
   s_anim_item_hash = 0;
+  s_anim_pusheen = false;
+  s_pusheen_last_bite_idx = -1;
   s_anim_progress = 0;
 
   KeepStore *store = store_get();
@@ -514,9 +711,30 @@ static const AnimationImplementation s_toggle_anim_impl = {
   .teardown = toggle_anim_teardown,
 };
 
-static void menu_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
-  (void)menu_layer;
-  (void)context;
+static void pop_anim_update(Animation *anim, AnimationProgress progress) {
+  (void)anim;
+  s_pop_progress = (int16_t)(((int32_t)progress * 1000) / ANIMATION_NORMALIZED_MAX);
+  if (s_menu_layer) {
+    layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
+  }
+}
+
+static void pop_anim_teardown(Animation *anim) {
+  animation_destroy(anim);
+  s_pop_anim = NULL;
+  s_pop_progress = 1000;
+  store_clear_pop_items();
+  if (s_menu_layer) {
+    layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
+  }
+}
+
+static const AnimationImplementation s_pop_anim_impl = {
+  .update = pop_anim_update,
+  .teardown = pop_anim_teardown,
+};
+
+static void activate_list_row(MenuIndex cell_index) {
   KeepStore *store = store_get();
 
   if (is_auth_or_empty_error_state()) {
@@ -526,44 +744,58 @@ static void menu_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *c
     return;
   }
 
-  if (cell_index->section == SECTION_ACTIONS) {
+  if (cell_index.section == SECTION_ACTIONS) {
     start_voice_add();
     return;
   }
 
-  if (cell_index->section == SECTION_UNCHECKED && store_count_items(false) == 0) {
+  if (cell_index.section == SECTION_UNCHECKED && store_count_items(false) == 0) {
     start_voice_add();
     return;
   }
 
-  bool checked_filter = (cell_index->section == SECTION_CHECKED);
-  int idx = store_find_nth_item_index(checked_filter, (uint8_t)cell_index->row);
+  bool checked_filter = (cell_index.section == SECTION_CHECKED);
+  int idx = store_find_nth_item_index(checked_filter, (uint8_t)cell_index.row);
   if (idx < 0) return;
 
   if (s_toggle_anim) {
     animation_unschedule(s_toggle_anim);
-    idx = store_find_nth_item_index(checked_filter, (uint8_t)cell_index->row);
+    idx = store_find_nth_item_index(checked_filter, (uint8_t)cell_index.row);
     if (idx < 0) return;
   }
 
   s_anim_item_idx = idx;
   s_anim_item_hash = store->items[idx].hash;
   s_anim_checking = (store->items[idx].checked == 0);
+  uint8_t kitty_odds = store->kitty_odds;
+  s_anim_pusheen = (s_anim_checking && kitty_odds > 0 && ((rand() % kitty_odds) == 0));
+  s_pusheen_last_bite_idx = -1;
   s_anim_progress = 0;
 
-  if (s_anim_checking) {
+  if (s_anim_pusheen) {
+    vibes_enqueue_custom_pattern(s_pusheen_vibe_pattern);
+  } else if (s_anim_checking) {
     vibes_enqueue_custom_pattern(s_check_vibe_pattern);
   }
 
   s_toggle_anim = animation_create();
   if (s_toggle_anim) {
-    animation_set_duration(s_toggle_anim, TOGGLE_ANIM_DURATION_MS);
-    animation_set_curve(s_toggle_anim, AnimationCurveEaseInOut);
+    animation_set_duration(s_toggle_anim,
+                           s_anim_pusheen ? PUSHEEN_ANIM_DURATION_MS : TOGGLE_ANIM_DURATION_MS);
+    animation_set_curve(s_toggle_anim,
+                        s_anim_pusheen ? AnimationCurveLinear : AnimationCurveEaseInOut);
     animation_set_implementation(s_toggle_anim, &s_toggle_anim_impl);
     animation_schedule(s_toggle_anim);
   } else {
     commit_pending_toggle_anim();
   }
+}
+
+static void menu_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
+  (void)menu_layer;
+  (void)context;
+  if (!cell_index) return;
+  activate_list_row(*cell_index);
 }
 
 static void menu_select_long_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
@@ -572,6 +804,192 @@ static void menu_select_long_cb(MenuLayer *menu_layer, MenuIndex *cell_index, vo
   (void)context;
   start_voice_add();
 }
+
+#if PBL_API_EXISTS(touch_service_subscribe)
+static int16_t list_total_content_height(void) {
+  if (!s_menu_layer) return 0;
+  int16_t y = 0;
+  uint16_t sections = menu_num_sections(s_menu_layer, NULL);
+  for (uint16_t s = 0; s < sections; s++) {
+    y += menu_header_height(s_menu_layer, s, NULL);
+    uint16_t rows = menu_num_rows(s_menu_layer, s, NULL);
+    for (uint16_t r = 0; r < rows; r++) {
+      MenuIndex idx = MenuIndex(s, r);
+      y += menu_cell_height(s_menu_layer, &idx, NULL);
+    }
+  }
+  return y;
+}
+
+static bool hit_test_list_row(int16_t content_y, MenuIndex *out_idx) {
+  if (!s_menu_layer || !out_idx || content_y < 0) return false;
+  int16_t y = 0;
+  uint16_t sections = menu_num_sections(s_menu_layer, NULL);
+  for (uint16_t s = 0; s < sections; s++) {
+    int16_t hh = menu_header_height(s_menu_layer, s, NULL);
+    if (content_y < y + hh) {
+      return false;
+    }
+    y += hh;
+    uint16_t rows = menu_num_rows(s_menu_layer, s, NULL);
+    for (uint16_t r = 0; r < rows; r++) {
+      MenuIndex idx = MenuIndex(s, r);
+      int16_t rh = menu_cell_height(s_menu_layer, &idx, NULL);
+      if (content_y < y + rh) {
+        *out_idx = idx;
+        return true;
+      }
+      y += rh;
+    }
+  }
+  return false;
+}
+
+static void cancel_touch_hold(void) {
+  bool was_drawing = (s_hold_anim != NULL);
+  if (s_hold_delay_timer) {
+    app_timer_cancel(s_hold_delay_timer);
+    s_hold_delay_timer = NULL;
+  }
+  s_hold_anim_finished = false;
+  if (s_hold_anim) {
+    animation_unschedule(s_hold_anim);
+  }
+  s_hold_progress = 0;
+  if (was_drawing && s_menu_layer) {
+    layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
+  }
+}
+
+static void hold_anim_update(Animation *anim, AnimationProgress progress) {
+  (void)anim;
+  s_hold_anim_finished = (progress == ANIMATION_NORMALIZED_MAX);
+  s_hold_progress = (int16_t)(((int32_t)progress * 1000) / ANIMATION_NORMALIZED_MAX);
+  if (s_menu_layer) {
+    layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
+  }
+}
+
+static void hold_anim_teardown(Animation *anim) {
+  bool should_fire = (s_hold_anim_finished && s_touch_active && !s_touch_dragging &&
+                      s_touch_has_row && !s_touch_hold_fired);
+  MenuIndex target_row = s_touch_row;
+  animation_destroy(anim);
+  s_hold_anim = NULL;
+  s_hold_progress = 0;
+  s_hold_anim_finished = false;
+  if (s_menu_layer) {
+    layer_mark_dirty(menu_layer_get_layer(s_menu_layer));
+  }
+
+  if (should_fire && s_window_alive && s_menu_layer) {
+    s_touch_hold_fired = true;
+    menu_layer_set_selected_index(s_menu_layer, target_row, MenuRowAlignNone, false);
+    activate_list_row(target_row);
+  }
+}
+
+static const AnimationImplementation s_hold_anim_impl = {
+  .update = hold_anim_update,
+  .teardown = hold_anim_teardown,
+};
+
+static void hold_delay_timer_cb(void *context) {
+  (void)context;
+  s_hold_delay_timer = NULL;
+  if (!s_window_alive || !s_touch_active || s_touch_dragging || !s_touch_has_row || !s_menu_layer) {
+    return;
+  }
+  s_hold_progress = 0;
+  s_hold_anim_finished = false;
+  s_hold_anim = animation_create();
+  if (s_hold_anim) {
+    animation_set_duration(s_hold_anim, TOUCH_HOLD_ANIM_DURATION_MS);
+    animation_set_curve(s_hold_anim, AnimationCurveLinear);
+    animation_set_implementation(s_hold_anim, &s_hold_anim_impl);
+    animation_schedule(s_hold_anim);
+  } else {
+    s_touch_hold_fired = true;
+    menu_layer_set_selected_index(s_menu_layer, s_touch_row, MenuRowAlignNone, false);
+    activate_list_row(s_touch_row);
+  }
+}
+
+static void list_touch_handler(const TouchEvent *event, void *context) {
+  (void)context;
+  if (!event || !s_window_alive || !s_menu_layer) return;
+
+  switch (event->type) {
+    case TouchEvent_Touchdown: {
+      cancel_touch_hold();
+      s_touch_active = false;
+      s_touch_dragging = false;
+      s_touch_hold_fired = false;
+      s_touch_has_row = false;
+
+      if (event->non_navigational) return;
+      int16_t hdr_h = ui_header_height();
+      if (event->y < hdr_h) return;
+
+      ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+      s_touch_start_x = event->x;
+      s_touch_start_y = event->y;
+      s_touch_start_offset_y = scroll_layer_get_content_offset(sl).y;
+
+      int16_t content_y = (event->y - hdr_h) - s_touch_start_offset_y;
+      s_touch_has_row = hit_test_list_row(content_y, &s_touch_row);
+      s_touch_active = true;
+      if (s_touch_has_row) {
+        s_hold_delay_timer = app_timer_register(TOUCH_HOLD_FEEDBACK_DELAY_MS,
+                                                hold_delay_timer_cb, NULL);
+      }
+      break;
+    }
+    case TouchEvent_PositionUpdate: {
+      if (!s_touch_active || s_touch_hold_fired) return;
+      int16_t dx = event->x - s_touch_start_x;
+      int16_t dy = event->y - s_touch_start_y;
+      int16_t abs_dx = dx < 0 ? -dx : dx;
+      int16_t abs_dy = dy < 0 ? -dy : dy;
+
+      if (!s_touch_dragging && (abs_dx >= TOUCH_DRAG_SLOP_PX || abs_dy >= TOUCH_DRAG_SLOP_PX)) {
+        s_touch_dragging = true;
+        cancel_touch_hold();
+      }
+      if (s_touch_dragging) {
+        ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+        GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
+        int16_t total_h = list_total_content_height();
+        int16_t min_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
+        int16_t new_y = s_touch_start_offset_y + dy;
+        if (new_y > 0) new_y = 0;
+        if (new_y < min_y) new_y = min_y;
+        scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+      }
+      break;
+    }
+    case TouchEvent_Liftoff:
+    default: {
+      // Clear s_touch_active before cancel_touch_hold so teardown never triggers on liftoff.
+      s_touch_active = false;
+      s_touch_dragging = false;
+      s_touch_hold_fired = false;
+      s_touch_has_row = false;
+      cancel_touch_hold();
+      break;
+    }
+  }
+}
+
+static void list_reset_and_unsubscribe_touch(void) {
+  s_touch_active = false;
+  s_touch_dragging = false;
+  s_touch_hold_fired = false;
+  s_touch_has_row = false;
+  cancel_touch_hold();
+  touch_service_unsubscribe();
+}
+#endif
 
 static void window_load(Window *window) {
   window_set_background_color(window, GColorWhite);
@@ -619,14 +1037,35 @@ static void window_load(Window *window) {
   s_window_alive = true;
   s_last_rendered_list_hash = store_get()->active_list_hash;
   s_last_rendered_item_count = store_get()->item_count;
+  s_last_pop_seq = store_get_pop_seq();
   ui_header_update_sync_anim();
+}
+
+static void window_appear(Window *window) {
+  (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  touch_service_subscribe(list_touch_handler, NULL);
+#endif
+}
+
+static void window_disappear(Window *window) {
+  (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  list_reset_and_unsubscribe_touch();
+#endif
 }
 
 static void window_unload(Window *window) {
   (void)window;
   s_window_alive = false;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  list_reset_and_unsubscribe_touch();
+#endif
   if (s_toggle_anim) {
     animation_unschedule(s_toggle_anim);
+  }
+  if (s_pop_anim) {
+    animation_unschedule(s_pop_anim);
   }
   ui_header_unregister_layer(s_header_layer);
 #ifdef PBL_MICROPHONE
@@ -644,8 +1083,13 @@ static void window_unload(Window *window) {
 void ui_list_push(bool animated) {
   if (!s_window) {
     s_window = window_create();
+#if PBL_API_EXISTS(window_set_touch_bridge_disabled)
+    window_set_touch_bridge_disabled(s_window, true);
+#endif
     window_set_window_handlers(s_window, (WindowHandlers){
       .load = window_load,
+      .appear = window_appear,
+      .disappear = window_disappear,
       .unload = window_unload,
     });
   }
@@ -676,6 +1120,32 @@ void ui_list_refresh(void) {
       menu_layer_set_selected_index(s_menu_layer, MenuIndex(SECTION_UNCHECKED, 0),
                                     MenuRowAlignTop, false);
     }
+
+    uint32_t cur_pop_seq = store_get_pop_seq();
+    if (list_changed || loaded_first_items) {
+      if (s_pop_anim) {
+        animation_unschedule(s_pop_anim);
+      }
+      store_clear_pop_items();
+      s_last_pop_seq = cur_pop_seq;
+    } else if (s_window_alive && cur_pop_seq != s_last_pop_seq && store_get_pop_count() > 0) {
+      s_last_pop_seq = cur_pop_seq;
+      if (s_pop_anim) {
+        animation_unschedule(s_pop_anim);
+      }
+      s_pop_progress = 0;
+      s_pop_anim = animation_create();
+      if (s_pop_anim) {
+        animation_set_duration(s_pop_anim, POP_ANIM_DURATION_MS);
+        animation_set_curve(s_pop_anim, AnimationCurveEaseOut);
+        animation_set_implementation(s_pop_anim, &s_pop_anim_impl);
+        animation_schedule(s_pop_anim);
+      } else {
+        s_pop_progress = 1000;
+        store_clear_pop_items();
+      }
+    }
+
     s_last_rendered_list_hash = store->active_list_hash;
     s_last_rendered_item_count = store->item_count;
   }

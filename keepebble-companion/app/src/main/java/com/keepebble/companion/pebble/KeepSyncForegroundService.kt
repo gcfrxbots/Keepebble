@@ -25,8 +25,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Lightweight START_STICKY foreground service that protects Keepebble against OEM
- * background process killers (especially Xiaomi HyperOS 4 PowerKeeper and Android 15/16 FGS limits).
+ * Lightweight START_STICKY foreground service that keeps Keepebble responsive to
+ * watch requests when Android restricts background execution. Does not poll on its own —
+ * Google Keep syncs only happen when Keepebble is open on the watch.
  */
 class KeepSyncForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -70,7 +71,13 @@ class KeepSyncForegroundService : Service() {
             ACTION_START_WATCH_SESSION -> {
                 stopJob?.cancel()
                 if (!isAlwaysOnMode()) {
-                    scheduleSelfStop(SESSION_INACTIVITY_STOP_MS)
+                    val intervalMs = (
+                        (application as? KeepebbleApplication)
+                            ?.credentialStore
+                            ?.getWatchPreferences()
+                            ?.syncIntervalSeconds ?: 15
+                        ).coerceAtLeast(15) * 1000L
+                    scheduleSelfStop(maxOf(SESSION_INACTIVITY_STOP_MS, intervalMs + 20_000L))
                 }
             }
             ACTION_SCHEDULE_SESSION_STOP -> {
@@ -156,8 +163,8 @@ class KeepSyncForegroundService : Service() {
         private const val CHANNEL_ID = "keepebble_sync_channel"
         private const val NOTIFICATION_ID = 4102
 
-        private const val SESSION_INACTIVITY_STOP_MS = 75_000L
-        private const val SESSION_CLOSE_STOP_MS = 45_000L
+        private const val SESSION_INACTIVITY_STOP_MS = 45_000L
+        private const val SESSION_CLOSE_STOP_MS = 15_000L
 
         const val ACTION_START_ALWAYS_ON = "com.keepebble.companion.action.START_ALWAYS_ON"
         const val ACTION_START_WATCH_SESSION = "com.keepebble.companion.action.START_WATCH_SESSION"

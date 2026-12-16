@@ -266,6 +266,14 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
     case MSG_P2W_SYNC_STATUS: {
       uint8_t status = (uint8_t)tuple_to_u32(dict_find(iter, KEY_STATUS));
       Tuple *msg_t = dict_find(iter, KEY_TEXT);
+      Tuple *interval_t = dict_find(iter, KEY_SYNC_INTERVAL);
+      Tuple *kitty_t = dict_find(iter, KEY_KITTY_ODDS);
+      if (interval_t) {
+        store_set_sync_interval((uint16_t)tuple_to_u32(interval_t));
+      }
+      if (kitty_t) {
+        store_set_kitty_odds((uint8_t)tuple_to_u32(kitty_t));
+      }
       if (status == STATUS_OK) {
         store_flush_staging_if_any();
       }

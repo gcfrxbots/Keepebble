@@ -4,6 +4,8 @@
 
 #define PERSIST_KEY_HEADER     1
 #define PERSIST_KEY_LISTS_META 2
+#define PERSIST_KEY_SYNC_INTERVAL 3
+#define PERSIST_KEY_KITTY_ODDS 4
 #define PERSIST_KEY_ITEMS_BASE 10
 #define PERSIST_KEY_LISTS_BASE 50
 #define PERSIST_MAGIC          0x504B4531UL  // "PKE1"
@@ -70,6 +72,33 @@ static KeepListCacheEntry s_list_cache[MAX_LISTS];
 static uint8_t s_list_cache_count = 0;
 static KeepItem s_pool[ITEM_POOL_CAPACITY];
 static uint16_t s_pool_used = 0;
+
+// Track newly added or changed items during live syncs so UI can pop them in.
+static uint32_t s_pop_hashes[MAX_POP_ITEMS];
+static uint8_t s_pop_count = 0;
+static uint32_t s_pop_seq = 0;
+static bool s_active_list_loaded = false;
+
+static void pop_add_hash(uint32_t hash) {
+  if (hash == 0 || s_pop_count >= MAX_POP_ITEMS) return;
+  for (uint8_t i = 0; i < s_pop_count; i++) {
+    if (s_pop_hashes[i] == hash) return;
+  }
+  s_pop_hashes[s_pop_count++] = hash;
+}
+
+static uint16_t normalize_sync_interval(uint16_t seconds) {
+  if (seconds == 0) return 0;
+  if (seconds < 5) return 5;
+  if (seconds > 3600) return 3600;
+  return seconds;
+}
+
+static uint8_t normalize_kitty_odds(uint8_t odds) {
+  if (odds == 0) return 0;
+  if (odds <= 6) return 6;
+  return 50;
+}
 
 static void safe_copy(char *dst, size_t dst_size, const char *src) {
   if (!dst || dst_size == 0) return;
@@ -201,6 +230,24 @@ void store_init(void) {
   safe_copy(s_store.active_title, sizeof(s_store.active_title), "Shopping List");
   s_store.active_color_id = KEEP_COLOR_YELLOW;
   s_store.sync_status = STATUS_SYNCING;
+  s_store.sync_interval_sec = 15;
+  s_store.kitty_odds = 50;
+  s_pop_count = 0;
+  s_pop_seq = 0;
+  s_active_list_loaded = false;
+
+  if (persist_exists(PERSIST_KEY_SYNC_INTERVAL)) {
+    int32_t saved_interval = persist_read_int(PERSIST_KEY_SYNC_INTERVAL);
+    if (saved_interval >= 0 && saved_interval <= 3600) {
+      s_store.sync_interval_sec = normalize_sync_interval((uint16_t)saved_interval);
+    }
+  }
+  if (persist_exists(PERSIST_KEY_KITTY_ODDS)) {
+    int32_t saved_kitty = persist_read_int(PERSIST_KEY_KITTY_ODDS);
+    if (saved_kitty >= 0 && saved_kitty <= 255) {
+      s_store.kitty_odds = normalize_kitty_odds((uint8_t)saved_kitty);
+    }
+  }
 
   if (persist_exists(PERSIST_KEY_HEADER)) {
     PersistHeader hdr;
@@ -257,7 +304,44 @@ void store_init(void) {
 
   if (s_store.active_list_hash != 0 && s_store.item_count > 0) {
     cache_put_list(s_store.active_list_hash, s_store.items, s_store.item_count);
+    s_active_list_loaded = true;
   }
+}
+
+void store_set_sync_interval(uint16_t seconds) {
+  uint16_t norm = normalize_sync_interval(seconds);
+  if (s_store.sync_interval_sec != norm) {
+    s_store.sync_interval_sec = norm;
+    persist_write_int(PERSIST_KEY_SYNC_INTERVAL, (int32_t)norm);
+  }
+}
+
+void store_set_kitty_odds(uint8_t odds) {
+  uint8_t norm = normalize_kitty_odds(odds);
+  if (s_store.kitty_odds != norm) {
+    s_store.kitty_odds = norm;
+    persist_write_int(PERSIST_KEY_KITTY_ODDS, (int32_t)norm);
+  }
+}
+
+bool store_is_item_popping(uint32_t item_hash) {
+  if (item_hash == 0 || s_pop_count == 0) return false;
+  for (uint8_t i = 0; i < s_pop_count; i++) {
+    if (s_pop_hashes[i] == item_hash) return true;
+  }
+  return false;
+}
+
+uint8_t store_get_pop_count(void) {
+  return s_pop_count;
+}
+
+uint32_t store_get_pop_seq(void) {
+  return s_pop_seq;
+}
+
+void store_clear_pop_items(void) {
+  s_pop_count = 0;
 }
 
 void store_save_cache(void) {
@@ -358,6 +442,45 @@ static bool commit_staged_items(void) {
     return false;
   }
 
+  bool is_live_update = (s_active_list_loaded &&
+                         s_store.active_list_hash != 0 &&
+                         s_store.active_list_hash == s_stage_item_hash);
+  if (is_live_update) {
+    s_pop_count = 0;
+    for (uint8_t i = 0; i < s_stage_item_count; i++) {
+      KeepItem *staged = &s_stage_items[i];
+      bool found_by_hash = false;
+      for (uint8_t j = 0; j < s_store.item_count; j++) {
+        if (s_store.items[j].hash == staged->hash) {
+          found_by_hash = true;
+          if (s_store.items[j].checked != staged->checked ||
+              strcmp(s_store.items[j].text, staged->text) != 0) {
+            pop_add_hash(staged->hash);
+          }
+          break;
+        }
+      }
+      if (!found_by_hash) {
+        bool found_same_text = false;
+        for (uint8_t j = 0; j < s_store.item_count; j++) {
+          if (s_store.items[j].checked == staged->checked &&
+              strcmp(s_store.items[j].text, staged->text) == 0) {
+            found_same_text = true;
+            break;
+          }
+        }
+        if (!found_same_text) {
+          pop_add_hash(staged->hash);
+        }
+      }
+    }
+    if (s_pop_count > 0) {
+      s_pop_seq++;
+    }
+  } else {
+    s_pop_count = 0;
+  }
+
   if (s_stage_item_count > 0) {
     memcpy(s_store.items, s_stage_items, sizeof(KeepItem) * s_stage_item_count);
   }
@@ -367,6 +490,7 @@ static bool commit_staged_items(void) {
   s_store.active_list_hash = s_stage_item_hash;
   s_store.active_color_id = s_stage_item_color;
   safe_copy(s_store.active_title, sizeof(s_store.active_title), s_stage_item_title);
+  s_active_list_loaded = true;
   if (!s_stage_item_is_preload && s_store.list_count <= 1) {
     s_store.sync_status = STATUS_OK;
   }
@@ -479,17 +603,23 @@ void store_select_list_optimistic(uint8_t list_index) {
 
   if (chosen.hash == prev_active_hash && s_store.item_count > 0) {
     s_store.sync_status = STATUS_OK;
+    s_active_list_loaded = true;
+    s_pop_count = 0;
     store_save_cache();
     return;
   }
   if (cache_load_into_active(chosen.hash)) {
     s_store.sync_status = STATUS_OK;
+    s_active_list_loaded = true;
+    s_pop_count = 0;
     store_save_cache();
     return;
   }
   s_store.item_count = 0;
   s_store.expected_item_count = 0;
   s_store.sync_status = STATUS_SYNCING;
+  s_active_list_loaded = false;
+  s_pop_count = 0;
   store_save_cache();
 }
 
@@ -526,6 +656,12 @@ void store_insert_optimistic_item(const char *text) {
   if (s_store.item_count < MAX_ITEMS) {
     s_store.item_count++;
   }
+  s_pop_count = 0;
+  pop_add_hash(s_store.items[0].hash);
+  if (s_pop_count > 0) {
+    s_pop_seq++;
+  }
+  s_active_list_loaded = true;
   uint8_t remaining = store_count_items(false);
   for (uint8_t i = 0; i < s_store.list_count; i++) {
     if (s_store.lists[i].hash == s_store.active_list_hash) {

@@ -15,7 +15,7 @@ import java.util.UUID
 /**
  * Background PebbleKitAndroid2 listener service bound by the Pebble companion app whenever
  * Keepebble opens, closes, or sends AppMessages. Dispatches work on applicationScope with a
- * bounded wakelock + foreground service promotion so HyperOS / Doze cannot kill in-flight syncs.
+ * bounded wakelock + on-demand foreground service promotion while the watchapp is open.
  */
 class KeepPebbleListenerService : BasePebbleListenerService() {
     private val app: KeepebbleApplication

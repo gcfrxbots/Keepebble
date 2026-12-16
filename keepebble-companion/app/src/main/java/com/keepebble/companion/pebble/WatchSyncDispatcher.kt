@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class WatchSyncDispatcher(
     context: Context,
     private val emulatorBridgeClient: EmulatorBridgeClient? = null,
+    private val syncIntervalProvider: () -> Int = { PebbleProtocol.DEFAULT_SYNC_INTERVAL_SEC },
+    private val kittyOddsProvider: () -> Int = { PebbleProtocol.DEFAULT_KITTY_ODDS },
 ) {
     private val appContext = context.applicationContext
     private val sendMutex = Mutex()
@@ -32,17 +34,7 @@ class WatchSyncDispatcher(
         targetWatch: WatchIdentifier? = null,
     ) = sendMutex.withLock {
         withSender { sender ->
-            val payload = buildMap<UInt, PebbleDictionaryItem> {
-                put(PebbleProtocol.KEY_MSG_TYPE, PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_SYNC_STATUS))
-                put(PebbleProtocol.KEY_STATUS, PebbleDictionaryItem.UInt8(status))
-                if (!message.isNullOrBlank()) {
-                    put(
-                        PebbleProtocol.KEY_TEXT,
-                        PebbleDictionaryItem.Text(PebbleProtocol.truncateUtf8(message, 46)),
-                    )
-                }
-            }
-            sendWithRetry(sender, payload, targetWatch)
+            sendWithRetry(sender, buildStatusPayload(status, message), targetWatch)
         }
     }
 
@@ -254,15 +246,18 @@ class WatchSyncDispatcher(
         return true
     }
 
-    private suspend fun sendStatusLocked(
-        sender: DefaultPebbleSender?,
-        status: UByte,
-        message: String?,
-        targetWatch: WatchIdentifier?,
-    ) {
-        val payload = buildMap<UInt, PebbleDictionaryItem> {
+    private fun buildStatusPayload(status: UByte, message: String?): PebbleDictionary =
+        buildMap {
             put(PebbleProtocol.KEY_MSG_TYPE, PebbleDictionaryItem.UInt8(PebbleProtocol.MSG_P2W_SYNC_STATUS))
             put(PebbleProtocol.KEY_STATUS, PebbleDictionaryItem.UInt8(status))
+            put(
+                PebbleProtocol.KEY_SYNC_INTERVAL,
+                PebbleDictionaryItem.UInt16(syncIntervalProvider().coerceIn(0, 3600).toUShort()),
+            )
+            put(
+                PebbleProtocol.KEY_KITTY_ODDS,
+                PebbleDictionaryItem.UInt8(kittyOddsProvider().coerceIn(0, 255).toUByte()),
+            )
             if (!message.isNullOrBlank()) {
                 put(
                     PebbleProtocol.KEY_TEXT,
@@ -270,7 +265,14 @@ class WatchSyncDispatcher(
                 )
             }
         }
-        sendWithRetry(sender, payload, targetWatch)
+
+    private suspend fun sendStatusLocked(
+        sender: DefaultPebbleSender?,
+        status: UByte,
+        message: String?,
+        targetWatch: WatchIdentifier?,
+    ) {
+        sendWithRetry(sender, buildStatusPayload(status, message), targetWatch)
     }
 
     private suspend fun sendWithRetry(

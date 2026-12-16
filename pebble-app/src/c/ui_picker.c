@@ -10,6 +10,7 @@
 
 #define REFRESH_SPIN_INTERVAL_MS 80
 #define REFRESH_SPIN_MIN_STEPS 12
+#define PICKER_DRAG_SLOP_PX 10
 
 static Window *s_picker_window = NULL;
 static Layer *s_header_layer = NULL;
@@ -18,6 +19,16 @@ static MenuLayer *s_menu_layer = NULL;
 static AppTimer *s_spin_timer = NULL;
 static uint8_t s_spin_step = 0;
 static uint8_t s_spin_min_steps = 0;
+
+#if PBL_API_EXISTS(touch_service_subscribe)
+static bool s_touch_active = false;
+static bool s_touch_dragging = false;
+static bool s_touch_has_row = false;
+static uint16_t s_touch_row_idx = 0;
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static int16_t s_touch_start_offset_y = 0;
+#endif
 
 static void header_update_proc(Layer *layer, GContext *ctx) {
   KeepStore *store = store_get();
@@ -31,40 +42,13 @@ static void header_update_proc(Layer *layer, GContext *ctx) {
   }
 
   ui_header_draw(ctx, bounds,
-                 PBL_IF_COLOR_ELSE(GColorIcterine, GColorBlack),
+                 PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack),
                  PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite),
                  "Your Lists", badge);
 }
 
 static void bg_update_proc(Layer *layer, GContext *ctx) {
-#ifdef PBL_COLOR
-  GBitmap *fb = graphics_capture_frame_buffer(ctx);
-  if (fb) {
-    GRect frame = layer_get_frame(layer);
-    GRect fb_bounds = gbitmap_get_bounds(fb);
-    int16_t y0 = frame.origin.y;
-    int16_t y1 = frame.origin.y + frame.size.h;
-    if (y0 < 0) y0 = 0;
-    if (y1 > fb_bounds.size.h) y1 = fb_bounds.size.h;
-
-    int16_t x0 = frame.origin.x;
-    int16_t x1 = frame.origin.x + frame.size.w - 1;
-    uint8_t c_light = GColorWhite.argb;
-    uint8_t c_cream = GColorPastelYellow.argb;
-
-    for (int16_t y = y0; y < y1; y++) {
-      GBitmapDataRowInfo info = gbitmap_get_data_row_info(fb, (uint16_t)y);
-      int16_t start_x = (info.min_x > x0) ? info.min_x : x0;
-      int16_t end_x = (info.max_x < x1) ? info.max_x : x1;
-      for (int16_t x = start_x; x <= end_x; x++) {
-        info.data[x] = ((x + y) & 1) ? c_cream : c_light;
-      }
-    }
-    graphics_release_frame_buffer(ctx, fb);
-    return;
-  }
-#endif
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorPastelYellow, GColorWhite));
   graphics_fill_rect(ctx, layer_get_bounds(layer), 0, GCornerNone);
 }
 
@@ -119,7 +103,7 @@ static void refresh_spin_timer_cb(void *context) {
 
 static void draw_refresh_glyph(GContext *ctx, GPoint center, bool selected, uint8_t spin_step) {
 #ifdef PBL_COLOR
-  GColor fg = selected ? GColorIcterine : GColorBlack;
+  GColor fg = selected ? GColorChromeYellow : GColorBlack;
 #else
   GColor fg = selected ? GColorWhite : GColorBlack;
 #endif
@@ -188,7 +172,7 @@ static void picker_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *c
   GRect pill = GRect(bounds.size.w - 36, cy - 10, 26, 20);
 #ifdef PBL_COLOR
   if (selected) {
-    graphics_context_set_fill_color(ctx, GColorIcterine);
+    graphics_context_set_fill_color(ctx, GColorChromeYellow);
     graphics_fill_rect(ctx, pill, 6, GCornersAll);
     graphics_context_set_text_color(ctx, GColorBlack);
   } else {
@@ -226,24 +210,115 @@ static void trigger_manual_refresh(KeepStore *store) {
   ui_picker_refresh();
 }
 
-static void picker_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
-  (void)menu_layer;
-  (void)context;
+static void activate_picker_row(uint16_t row) {
   KeepStore *store = store_get();
 
-  if (is_refresh_row(cell_index->row, store) || store->list_count == 0) {
+  if (is_refresh_row(row, store) || store->list_count == 0) {
     trigger_manual_refresh(store);
     return;
   }
 
-  if (cell_index->row >= store->list_count) return;
+  if (row >= store->list_count) return;
 
-  uint8_t idx = (uint8_t)cell_index->row;
+  uint8_t idx = (uint8_t)row;
   uint32_t hash = store->lists[idx].hash;
   store_select_list_optimistic(idx);
   comm_send_select_list(idx, hash);
   ui_list_push(true);
 }
+
+static void picker_select_cb(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
+  (void)menu_layer;
+  (void)context;
+  if (!cell_index) return;
+  activate_picker_row(cell_index->row);
+}
+
+#if PBL_API_EXISTS(touch_service_subscribe)
+static void picker_touch_handler(const TouchEvent *event, void *context) {
+  (void)context;
+  if (!event || !s_menu_layer) return;
+
+  switch (event->type) {
+    case TouchEvent_Touchdown: {
+      s_touch_active = false;
+      s_touch_dragging = false;
+      s_touch_has_row = false;
+
+      if (event->non_navigational) return;
+      int16_t hdr_h = ui_header_height();
+      if (event->y < hdr_h) return;
+
+      ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+      s_touch_start_x = event->x;
+      s_touch_start_y = event->y;
+      s_touch_start_offset_y = scroll_layer_get_content_offset(sl).y;
+
+      int16_t content_y = (event->y - hdr_h) - s_touch_start_offset_y;
+      int16_t cell_h = picker_cell_height(s_menu_layer, NULL, NULL);
+      uint16_t row_count = picker_num_rows(s_menu_layer, 0, NULL);
+      if (content_y >= 0 && cell_h > 0) {
+        uint16_t hit_row = (uint16_t)(content_y / cell_h);
+        if (hit_row < row_count) {
+          s_touch_has_row = true;
+          s_touch_row_idx = hit_row;
+        }
+      }
+      s_touch_active = true;
+      break;
+    }
+    case TouchEvent_PositionUpdate: {
+      if (!s_touch_active) return;
+      int16_t dx = event->x - s_touch_start_x;
+      int16_t dy = event->y - s_touch_start_y;
+      int16_t abs_dx = dx < 0 ? -dx : dx;
+      int16_t abs_dy = dy < 0 ? -dy : dy;
+
+      if (!s_touch_dragging && (abs_dx >= PICKER_DRAG_SLOP_PX || abs_dy >= PICKER_DRAG_SLOP_PX)) {
+        s_touch_dragging = true;
+      }
+      if (s_touch_dragging) {
+        ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu_layer);
+        GRect bounds = layer_get_bounds(menu_layer_get_layer(s_menu_layer));
+        int16_t total_h = (int16_t)(picker_num_rows(s_menu_layer, 0, NULL) *
+                                    picker_cell_height(s_menu_layer, NULL, NULL));
+        int16_t min_y = (total_h > bounds.size.h) ? (bounds.size.h - total_h) : 0;
+        int16_t new_y = s_touch_start_offset_y + dy;
+        if (new_y > 0) new_y = 0;
+        if (new_y < min_y) new_y = min_y;
+        scroll_layer_set_content_offset(sl, GPoint(0, new_y), false);
+      }
+      break;
+    }
+    case TouchEvent_Liftoff: {
+      bool should_activate = (s_touch_active && !s_touch_dragging && s_touch_has_row);
+      uint16_t tapped_row = s_touch_row_idx;
+      s_touch_active = false;
+      s_touch_dragging = false;
+      s_touch_has_row = false;
+
+      if (should_activate && s_menu_layer) {
+        menu_layer_set_selected_index(s_menu_layer, MenuIndex(0, tapped_row),
+                                      MenuRowAlignNone, false);
+        activate_picker_row(tapped_row);
+      }
+      break;
+    }
+    default:
+      s_touch_active = false;
+      s_touch_dragging = false;
+      s_touch_has_row = false;
+      break;
+  }
+}
+
+static void picker_reset_and_unsubscribe_touch(void) {
+  s_touch_active = false;
+  s_touch_dragging = false;
+  s_touch_has_row = false;
+  touch_service_unsubscribe();
+}
+#endif
 
 static void picker_sync_selection(void) {
   if (!s_menu_layer) return;
@@ -302,10 +377,23 @@ static void picker_window_appear(Window *window) {
   (void)window;
   ui_picker_refresh();
   picker_sync_selection();
+#if PBL_API_EXISTS(touch_service_subscribe)
+  touch_service_subscribe(picker_touch_handler, NULL);
+#endif
+}
+
+static void picker_window_disappear(Window *window) {
+  (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  picker_reset_and_unsubscribe_touch();
+#endif
 }
 
 static void picker_window_unload(Window *window) {
   (void)window;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  picker_reset_and_unsubscribe_touch();
+#endif
   if (s_spin_timer) {
     app_timer_cancel(s_spin_timer);
     s_spin_timer = NULL;
@@ -324,9 +412,13 @@ static void picker_window_unload(Window *window) {
 void ui_picker_init(void) {
   if (s_picker_window) return;
   s_picker_window = window_create();
+#if PBL_API_EXISTS(window_set_touch_bridge_disabled)
+  window_set_touch_bridge_disabled(s_picker_window, true);
+#endif
   window_set_window_handlers(s_picker_window, (WindowHandlers){
     .load = picker_window_load,
     .appear = picker_window_appear,
+    .disappear = picker_window_disappear,
     .unload = picker_window_unload,
   });
   window_stack_push(s_picker_window, false);

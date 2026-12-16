@@ -40,7 +40,12 @@ class KeepebbleApplication : Application() {
         credentialStore = CredentialStore(this)
         keepRepository = KeepRepository(credentialStore, externalScope = applicationScope)
         emulatorBridgeClient = EmulatorBridgeClient(scope = applicationScope)
-        watchSyncDispatcher = WatchSyncDispatcher(this, emulatorBridgeClient)
+        watchSyncDispatcher = WatchSyncDispatcher(
+            context = this,
+            emulatorBridgeClient = emulatorBridgeClient,
+            syncIntervalProvider = { credentialStore.getWatchPreferences().syncIntervalSeconds },
+            kittyOddsProvider = { credentialStore.getWatchPreferences().kittyIntrusionOdds },
+        )
         watchMessageProcessor = WatchMessageProcessor(keepRepository, watchSyncDispatcher)
         emulatorBridgeClient.attachProcessor(watchMessageProcessor)
 

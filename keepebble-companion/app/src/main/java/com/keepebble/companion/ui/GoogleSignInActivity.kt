@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -37,17 +39,21 @@ import com.keepebble.core.auth.GpsOAuthClient
  */
 class GoogleSignInActivity : ComponentActivity() {
     private var completed = false
+    private var webViewRef: WebView? = null
 
     @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
 
         // Start from a clean cookie jar so we detect the freshly issued oauth_token cookie.
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.removeAllCookies(null)
-        cookieManager.flush()
+        clearWebViewSessionData()
 
         val prefilledEmail = intent.getStringExtra(EXTRA_EMAIL).orEmpty()
 
@@ -79,8 +85,14 @@ class GoogleSignInActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                webViewRef = this
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.setSupportMultipleWindows(false)
+                                @Suppress("DEPRECATION")
+                                settings.saveFormData = false
                                 settings.userAgentString = settings.userAgentString.replace("; wv", "")
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
@@ -90,6 +102,10 @@ class GoogleSignInActivity : ComponentActivity() {
                                         request: WebResourceRequest?,
                                     ): Boolean {
                                         checkForOAuthCookie(prefilledEmail)
+                                        val scheme = request?.url?.scheme?.lowercase()
+                                        if (scheme != null && scheme != "https") {
+                                            return true
+                                        }
                                         return false
                                     }
 
@@ -108,6 +124,12 @@ class GoogleSignInActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        clearWebViewSessionData()
+        webViewRef = null
+        super.onDestroy()
+    }
+
     private fun checkForOAuthCookie(prefilledEmail: String) {
         if (completed) return
         val cookieHeader = CookieManager.getInstance()
@@ -116,6 +138,7 @@ class GoogleSignInActivity : ComponentActivity() {
         val oauthToken = parseCookieValue(cookieHeader, "oauth_token")
         if (!oauthToken.isNullOrBlank()) {
             completed = true
+            clearWebViewSessionData()
             setResult(
                 Activity.RESULT_OK,
                 Intent().apply {
@@ -124,6 +147,21 @@ class GoogleSignInActivity : ComponentActivity() {
                 },
             )
             finish()
+        }
+    }
+
+    private fun clearWebViewSessionData() {
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.removeAllCookies(null)
+            cookieManager.flush()
+            WebStorage.getInstance().deleteAllData()
+            webViewRef?.apply {
+                clearCache(true)
+                clearHistory()
+                @Suppress("DEPRECATION")
+                clearFormData()
+            }
         }
     }
 

@@ -6,45 +6,37 @@ KeepTheme palette_for_keep_color(uint8_t color_id) {
   switch (color_id) {
     case KEEP_COLOR_RED:
       return (KeepTheme){
-        .header_bg = GColorSunsetOrange,
+        .header_bg = GColorDarkCandyAppleRed,
         .header_fg = GColorWhite,
         .badge_bg = GColorBulgarianRose,
         .badge_fg = GColorWhite,
-        .accent = GColorSunsetOrange,
+        .accent = GColorDarkCandyAppleRed,
       };
     case KEEP_COLOR_ORANGE:
       return (KeepTheme){
-        .header_bg = GColorOrange,
-        .header_fg = GColorBlack,
-        .badge_bg = GColorBlack,
-        .badge_fg = GColorOrange,
-        .accent = GColorOrange,
+        .header_bg = GColorWindsorTan,
+        .header_fg = GColorWhite,
+        .badge_bg = GColorBulgarianRose,
+        .badge_fg = GColorWhite,
+        .accent = GColorWindsorTan,
       };
     case KEEP_COLOR_GREEN:
       return (KeepTheme){
-        .header_bg = GColorMintGreen,
-        .header_fg = GColorBlack,
+        .header_bg = GColorJaegerGreen,
+        .header_fg = GColorWhite,
         .badge_bg = GColorDarkGreen,
         .badge_fg = GColorWhite,
-        .accent = GColorJaegerGreen,
+        .accent = GColorDarkGreen,
       };
     case KEEP_COLOR_TEAL:
       return (KeepTheme){
-        .header_bg = GColorCadetBlue,
+        .header_bg = GColorMidnightGreen,
         .header_fg = GColorWhite,
-        .badge_bg = GColorMidnightGreen,
+        .badge_bg = GColorBlack,
         .badge_fg = GColorWhite,
-        .accent = GColorTiffanyBlue,
+        .accent = GColorMidnightGreen,
       };
     case KEEP_COLOR_BLUE:
-      return (KeepTheme){
-        .header_bg = GColorPictonBlue,
-        .header_fg = GColorBlack,
-        .badge_bg = GColorOxfordBlue,
-        .badge_fg = GColorWhite,
-        .accent = GColorCobaltBlue,
-      };
-    case KEEP_COLOR_CERULEAN:
       return (KeepTheme){
         .header_bg = GColorCobaltBlue,
         .header_fg = GColorWhite,
@@ -52,29 +44,37 @@ KeepTheme palette_for_keep_color(uint8_t color_id) {
         .badge_fg = GColorWhite,
         .accent = GColorCobaltBlue,
       };
+    case KEEP_COLOR_CERULEAN:
+      return (KeepTheme){
+        .header_bg = GColorDukeBlue,
+        .header_fg = GColorWhite,
+        .badge_bg = GColorOxfordBlue,
+        .badge_fg = GColorWhite,
+        .accent = GColorDukeBlue,
+      };
     case KEEP_COLOR_PURPLE:
       return (KeepTheme){
-        .header_bg = GColorVividViolet,
+        .header_bg = GColorIndigo,
         .header_fg = GColorWhite,
         .badge_bg = GColorImperialPurple,
         .badge_fg = GColorWhite,
-        .accent = GColorVividViolet,
+        .accent = GColorIndigo,
       };
     case KEEP_COLOR_PINK:
       return (KeepTheme){
-        .header_bg = GColorBrilliantRose,
+        .header_bg = GColorJazzberryJam,
         .header_fg = GColorWhite,
-        .badge_bg = GColorJazzberryJam,
+        .badge_bg = GColorImperialPurple,
         .badge_fg = GColorWhite,
-        .accent = GColorBrilliantRose,
+        .accent = GColorJazzberryJam,
       };
     case KEEP_COLOR_BROWN:
       return (KeepTheme){
-        .header_bg = GColorWindsorTan,
+        .header_bg = GColorBulgarianRose,
         .header_fg = GColorWhite,
-        .badge_bg = GColorBulgarianRose,
+        .badge_bg = GColorBlack,
         .badge_fg = GColorWhite,
-        .accent = GColorWindsorTan,
+        .accent = GColorBulgarianRose,
       };
     case KEEP_COLOR_GRAY:
       return (KeepTheme){
@@ -88,11 +88,11 @@ KeepTheme palette_for_keep_color(uint8_t color_id) {
     case KEEP_COLOR_DEFAULT:
     default:
       return (KeepTheme){
-        .header_bg = GColorIcterine,
+        .header_bg = GColorChromeYellow,
         .header_fg = GColorBlack,
         .badge_bg = GColorBlack,
-        .badge_fg = GColorIcterine,
-        .accent = GColorIcterine,
+        .badge_fg = GColorChromeYellow,
+        .accent = GColorChromeYellow,
       };
   }
 #else

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -44,6 +45,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +73,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -88,6 +93,7 @@ import com.keepebble.core.keep.KeepChecklist
 import com.keepebble.core.keep.KeepColor
 import com.keepebble.core.keep.KeepSyncClient
 import com.keepebble.core.keep.NewItemPlacement
+import com.keepebble.core.protocol.PebbleProtocol
 import io.rebble.pebblekit2.client.DefaultPebbleInfoRetriever
 import io.rebble.pebblekit2.model.ConnectedWatch
 import kotlinx.coroutines.Dispatchers
@@ -97,15 +103,15 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
-private val KeepYellow = Color(0xFFFBBC04)
-private val PebbleNavy = Color(0xFF1D2432)
+private val KeepYellow = Color(0xFFE0A100)
+private val PebbleNavy = Color(0xFF141A26)
 private val KeepScheme = lightColorScheme(
     primary = PebbleNavy,
     onPrimary = Color.White,
     secondary = KeepYellow,
     onSecondary = Color.Black,
-    surface = Color(0xFFFAF9F5),
-    background = Color(0xFFF3F1EA),
+    surface = Color(0xFFEBE8DE),
+    background = Color(0xFFE6E2D6),
 )
 
 class MainActivity : ComponentActivity() {
@@ -285,7 +291,7 @@ private fun KeepebbleScreen(
                 )
             }
 
-            // 2. Background Reliability & HyperOS Card
+            // 2. Background Sync & Battery Optimization Card
             item {
                 BackgroundReliabilityCard(
                     batteryUnrestricted = batteryUnrestricted,
@@ -309,8 +315,6 @@ private fun KeepebbleScreen(
                     onRequestBatteryExemption = {
                         BackgroundReliabilityHelper.requestIgnoreBatteryOptimizations(context)
                     },
-                    onOpenAutostart = { BackgroundReliabilityHelper.openXiaomiAutostart(context) },
-                    onOpenXiaomiBattery = { BackgroundReliabilityHelper.openXiaomiBatterySettings(context) },
                     onOpenAppSettings = { BackgroundReliabilityHelper.openAppDetails(context) },
                 )
             }
@@ -333,7 +337,10 @@ private fun KeepebbleScreen(
                     },
                     onManualTokenSignIn = {
                         scope.launch {
-                            repository.signInWithMasterToken(emailInput, masterTokenInput)
+                            val res = repository.signInWithMasterToken(emailInput, masterTokenInput)
+                            if (res.isSuccess) {
+                                masterTokenInput = ""
+                            }
                         }
                     },
                     onSyncNow = { scope.launch { repository.syncNow() } },
@@ -347,8 +354,15 @@ private fun KeepebbleScreen(
                     WatchSettingsCard(
                         showChecked = uiState.preferences.showCheckedOnWatch,
                         placement = uiState.preferences.newItemPlacement,
+                        syncIntervalSeconds = uiState.preferences.syncIntervalSeconds,
                         onShowCheckedChange = { repository.setShowCheckedOnWatch(it) },
                         onPlacementChange = { repository.setNewItemPlacement(it) },
+                        onSyncIntervalChange = { sec ->
+                            repository.setSyncIntervalSeconds(sec)
+                            scope.launch {
+                                dispatcher.sendStatus(PebbleProtocol.STATUS_OK)
+                            }
+                        },
                     )
                 }
 
@@ -417,6 +431,19 @@ private fun KeepebbleScreen(
                         )
                     }
                 }
+            }
+
+            // Bottom Easter egg option
+            item {
+                KittyIntrusionCard(
+                    kittyOdds = uiState.preferences.kittyIntrusionOdds,
+                    onKittyOddsChange = { odds ->
+                        repository.setKittyIntrusionOdds(odds)
+                        scope.launch {
+                            dispatcher.sendStatus(PebbleProtocol.STATUS_OK)
+                        }
+                    },
+                )
             }
 
             item { Spacer(Modifier.height(24.dp)) }
@@ -519,14 +546,8 @@ private fun BackgroundReliabilityCard(
     keepAliveEnabled: Boolean,
     onToggleKeepAlive: (Boolean) -> Unit,
     onRequestBatteryExemption: () -> Unit,
-    onOpenAutostart: () -> Unit,
-    onOpenXiaomiBattery: () -> Unit,
     onOpenAppSettings: () -> Unit,
 ) {
-    val isXiaomi = remember { BackgroundReliabilityHelper.isXiaomiHyperOs() }
-    val oemName = remember { BackgroundReliabilityHelper.oemDisplayName() }
-    var showHyperOsGuide by remember { mutableStateOf(isXiaomi) }
-
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -536,18 +557,25 @@ private fun BackgroundReliabilityCard(
                 Icon(Icons.Default.Settings, contentDescription = null, tint = PebbleNavy)
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Background Reliability", fontWeight = FontWeight.Bold)
+                    Text("Background Sync", fontWeight = FontWeight.Bold)
                     Text(
                         text = if (batteryUnrestricted) {
-                            "Battery: Unrestricted (Good · $oemName)"
+                            "Battery optimization disabled (Ready)"
                         } else {
-                            "Battery: Restricted — may sleep in background ($oemName)"
+                            "Battery restricted — Android may delay watch syncs"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (batteryUnrestricted) Color(0xFF1E8E3E) else MaterialTheme.colorScheme.error,
+                        color = if (batteryUnrestricted) Color(0xFF167330) else MaterialTheme.colorScheme.error,
                     )
                 }
             }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Keepebble only syncs while open on your watch to preserve phone battery.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             Spacer(Modifier.height(10.dp))
             Row(
@@ -556,9 +584,9 @@ private fun BackgroundReliabilityCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Always-On Background Service", fontWeight = FontWeight.Medium)
+                    Text("Keep Background Service Ready", fontWeight = FontWeight.Medium)
                     Text(
-                        "Keeps Keepebble alive for 15s watch sync on HyperOS & strict OEMs",
+                        "Optional silent notification if Android blocks watch wakeups (does not poll in background)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -566,61 +594,22 @@ private fun BackgroundReliabilityCard(
                 Switch(checked = keepAliveEnabled, onCheckedChange = onToggleKeepAlive)
             }
 
-            if (!batteryUnrestricted) {
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onRequestBatteryExemption,
-                    colors = ButtonDefaults.buttonColors(containerColor = PebbleNavy),
-                    modifier = Modifier.fillMaxWidth(),
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!batteryUnrestricted) {
+                    Button(
+                        onClick = onRequestBatteryExemption,
+                        colors = ButtonDefaults.buttonColors(containerColor = PebbleNavy),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Disable Battery Optimization")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenAppSettings,
+                    modifier = if (batteryUnrestricted) Modifier.fillMaxWidth() else Modifier.weight(1f),
                 ) {
-                    Text("Disable Battery Optimization")
-                }
-            }
-
-            if (!isXiaomi) {
-                TextButton(onClick = { showHyperOsGuide = !showHyperOsGuide }) {
-                    Text(
-                        if (showHyperOsGuide) {
-                            "Hide HyperOS / OEM Setup Guide"
-                        } else {
-                            "Xiaomi HyperOS 4 / OEM Setup Guide"
-                        },
-                    )
-                }
-            }
-
-            if (showHyperOsGuide) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Text(
-                    "HyperOS 4 Checklist:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "1. Enable Background Autostart for Keepebble.\n" +
-                        "2. Set Battery saver to \"No restrictions\".\n" +
-                        "3. In Recents, long-press Keepebble and tap the Padlock icon.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onOpenAutostart,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Autostart")
-                    }
-                    OutlinedButton(
-                        onClick = onOpenXiaomiBattery,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("HyperOS Battery")
-                    }
-                }
-                TextButton(onClick = onOpenAppSettings) {
-                    Text("Open Android App Info")
+                    Text("App Battery Settings")
                 }
             }
         }
@@ -653,7 +642,7 @@ private fun AccountCard(
                 Text(uiState.email ?: "Signed in", style = MaterialTheme.typography.bodyMedium)
                 if (uiState.preferences.lastSyncEpochMs > 0L) {
                     val formatted = remember(uiState.preferences.lastSyncEpochMs) {
-                        DateFormat.getTimeInstance(DateFormat.SHORT)
+                        DateFormat.getTimeInstance(DateFormat.MEDIUM)
                             .format(Date(uiState.preferences.lastSyncEpochMs))
                     }
                     Text(
@@ -708,6 +697,11 @@ private fun AccountCard(
                         onValueChange = onMasterTokenChange,
                         label = { Text("Master Token (aas_et/...)") },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -737,9 +731,20 @@ private fun AccountCard(
 private fun WatchSettingsCard(
     showChecked: Boolean,
     placement: NewItemPlacement,
+    syncIntervalSeconds: Int,
     onShowCheckedChange: (Boolean) -> Unit,
     onPlacementChange: (NewItemPlacement) -> Unit,
+    onSyncIntervalChange: (Int) -> Unit,
 ) {
+    val syncOptions = remember {
+        listOf(
+            15 to "15s",
+            30 to "30s",
+            60 to "60s",
+            0 to "Off",
+        )
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -782,6 +787,31 @@ private fun WatchSettingsCard(
                         onPlacementChange(if (top) NewItemPlacement.TOP else NewItemPlacement.BOTTOM)
                     },
                 )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Text("Watch sync frequency", fontWeight = FontWeight.Medium)
+            Text(
+                "Only runs while Keepebble is open on your watch",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                syncOptions.forEach { (sec, label) ->
+                    FilterChip(
+                        selected = syncIntervalSeconds == sec,
+                        onClick = { onSyncIntervalChange(sec) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = KeepYellow,
+                            selectedLabelColor = Color.Black,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -891,7 +921,7 @@ private fun ActiveListPreviewCard(
                         Icon(
                             imageVector = if (item.checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (item.checked) Color(0xFF1E8E3E) else Color.Gray,
+                            tint = if (item.checked) Color(0xFF167330) else Color.Gray,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(10.dp))
@@ -907,17 +937,79 @@ private fun ActiveListPreviewCard(
     }
 }
 
+@Composable
+private fun KittyIntrusionCard(
+    kittyOdds: Int,
+    onKittyOddsChange: (Int) -> Unit,
+) {
+    val options = remember {
+        listOf(
+            0 to "Off",
+            50 to "On",
+            6 to "Ultra-High",
+        )
+    }
+    val subtitle = when (kittyOdds) {
+        0 -> "Off — disabled"
+        6 -> "Ultra-High — 1/6 chance when marking items off"
+        else -> "On — 1/50 chance when marking items off"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Kitty Intrusion", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (odds, label) ->
+                    val selected = when (odds) {
+                        0 -> kittyOdds == 0
+                        6 -> kittyOdds in 1..6
+                        else -> kittyOdds > 6
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onKittyOddsChange(odds) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = KeepYellow,
+                            selectedLabelColor = Color.Black,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun keepColorToCompose(color: KeepColor): Color = when (color) {
-    KeepColor.RED -> Color(0xFFF28B82)
-    KeepColor.ORANGE -> Color(0xFFFBBC04)
-    KeepColor.YELLOW -> Color(0xFFFFF475)
-    KeepColor.GREEN -> Color(0xFFCCFF90)
-    KeepColor.TEAL -> Color(0xFFA7FFEB)
-    KeepColor.BLUE -> Color(0xFFCBF0F8)
-    KeepColor.CERULEAN -> Color(0xFFAECBFA)
-    KeepColor.PURPLE -> Color(0xFFD7AEFB)
-    KeepColor.PINK -> Color(0xFFFDCFE8)
-    KeepColor.BROWN -> Color(0xFFE6C9A8)
-    KeepColor.GRAY -> Color(0xFFE8EAED)
+    KeepColor.RED -> Color(0xFFD96B62)
+    KeepColor.ORANGE -> Color(0xFFE09F00)
+    KeepColor.YELLOW -> Color(0xFFE6D645)
+    KeepColor.GREEN -> Color(0xFF9CD95F)
+    KeepColor.TEAL -> Color(0xFF6CD9C2)
+    KeepColor.BLUE -> Color(0xFF8CCCE0)
+    KeepColor.CERULEAN -> Color(0xFF7CA6E8)
+    KeepColor.PURPLE -> Color(0xFFB884E6)
+    KeepColor.PINK -> Color(0xFFE89EC7)
+    KeepColor.BROWN -> Color(0xFFC7A47D)
+    KeepColor.GRAY -> Color(0xFFC2C6CC)
     KeepColor.DEFAULT -> KeepYellow
 }

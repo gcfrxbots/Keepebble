@@ -27,6 +27,8 @@
 | `11` | `KEY_STATUS` | `uint8` | Sync status code (`0..3`) |
 | `12` | `KEY_SEQ` | `uint16` | Sequence / batch generation ID to discard stale packets |
 | `13` | `KEY_LIST_HASH` | `uint32` | Stable FNV-1a 32-bit hash of the Keep `List.id` |
+| `14` | `KEY_SYNC_INTERVAL` | `uint16` | Watch foreground auto-sync interval in seconds (`0` = manual only) |
+| `15` | `KEY_KITTY_ODDS` | `uint8` | Kitty Intrusion Easter egg probability (`0` = Off, `50` = 1/50, `6` = 1/6) |
 
 ---
 
@@ -48,7 +50,7 @@
 | `10` | `MSG_P2W_LIST_META` | `KEY_SEQ`, `KEY_LIST_INDEX`, `KEY_LIST_COUNT`, `KEY_LIST_HASH`, `KEY_COLOR_ID`, `KEY_UNCHECKED_COUNT`, `KEY_TEXT` | Metadata for one checklist |
 | `11` | `MSG_P2W_LIST_BEGIN` | `KEY_SEQ`, `KEY_LIST_HASH`, `KEY_COLOR_ID`, `KEY_ITEM_COUNT`, `KEY_TEXT`, *(optional)* `KEY_STATUS` | Start streaming items (`KEY_STATUS` `0`/omitted = active list, `1` = background preload into multi-list cache) |
 | `12` | `MSG_P2W_ITEM_DATA` | `KEY_SEQ`, `KEY_LIST_HASH`, `KEY_ITEM_INDEX`, `KEY_ITEM_COUNT`, `KEY_ITEM_HASH`, `KEY_CHECKED`, `KEY_TEXT` | One checklist item |
-| `13` | `MSG_P2W_SYNC_STATUS` | `KEY_STATUS`, *(optional)* `KEY_TEXT` | Sync status / error banner update |
+| `13` | `MSG_P2W_SYNC_STATUS` | `KEY_STATUS`, *(optional)* `KEY_TEXT`, *(optional)* `KEY_SYNC_INTERVAL`, *(optional)* `KEY_KITTY_ODDS` | Sync status / error banner, sync interval & Kitty Intrusion odds update |
 
 ---
 
@@ -57,16 +59,16 @@
 | ID | Google Keep Color | Pebble 64-Color Header | Header Text Color |
 | ---: | :--- | :--- | :--- |
 | `0` | `DEFAULT` (White) | `GColorChromeYellow` | `GColorBlack` |
-| `1` | `RED` | `GColorSunsetOrange` | `GColorWhite` |
-| `2` | `ORANGE` | `GColorOrange` | `GColorBlack` |
+| `1` | `RED` | `GColorDarkCandyAppleRed` | `GColorWhite` |
+| `2` | `ORANGE` | `GColorWindsorTan` | `GColorWhite` |
 | `3` | `YELLOW` | `GColorChromeYellow` | `GColorBlack` |
-| `4` | `GREEN` | `GColorMintGreen` | `GColorBlack` |
-| `5` | `TEAL` | `GColorCadetBlue` | `GColorWhite` |
-| `6` | `BLUE` | `GColorPictonBlue` | `GColorBlack` |
-| `7` | `CERULEAN` | `GColorCobaltBlue` | `GColorWhite` |
-| `8` | `PURPLE` | `GColorVividViolet` | `GColorWhite` |
-| `9` | `PINK` | `GColorBrilliantRose` | `GColorWhite` |
-| `10` | `BROWN` | `GColorWindsorTan` | `GColorWhite` |
+| `4` | `GREEN` | `GColorJaegerGreen` | `GColorWhite` |
+| `5` | `TEAL` | `GColorMidnightGreen` | `GColorWhite` |
+| `6` | `BLUE` | `GColorCobaltBlue` | `GColorWhite` |
+| `7` | `CERULEAN` | `GColorDukeBlue` | `GColorWhite` |
+| `8` | `PURPLE` | `GColorIndigo` | `GColorWhite` |
+| `9` | `PINK` | `GColorJazzberryJam` | `GColorWhite` |
+| `10` | `BROWN` | `GColorBulgarianRose` | `GColorWhite` |
 | `11` | `GRAY` | `GColorDarkGray` | `GColorWhite` |
 
 ---

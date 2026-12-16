@@ -344,6 +344,27 @@ class KeepRepository(
         _uiState.update { it.copy(preferences = updated) }
     }
 
+    fun setSyncIntervalSeconds(seconds: Int) {
+        val normalized = when {
+            seconds <= 0 -> 0
+            seconds <= 15 -> 15
+            seconds <= 30 -> 30
+            else -> 60
+        }
+        val updated = store.updateWatchPreferences { it.copy(syncIntervalSeconds = normalized) }
+        _uiState.update { it.copy(preferences = updated) }
+    }
+
+    fun setKittyIntrusionOdds(odds: Int) {
+        val normalized = when {
+            odds <= 0 -> 0
+            odds <= 6 -> 6
+            else -> 50
+        }
+        val updated = store.updateWatchPreferences { it.copy(kittyIntrusionOdds = normalized) }
+        _uiState.update { it.copy(preferences = updated) }
+    }
+
     fun getWatchPreferences(): WatchPreferences = store.getWatchPreferences()
 
     private suspend fun performSyncInternal(forceFull: Boolean): List<KeepChecklist> {

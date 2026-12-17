@@ -105,6 +105,21 @@ class RxShutterAccessibilityService : AccessibilityService() {
         wakeScreenAndLaunchCamera(this, cameraPackage)
     }
 
+    /**
+     * Closes an open system consent dialog (e.g., MediaProjection prompt) via GLOBAL_ACTION_BACK
+     * without accepting it. Never clicks consent buttons or bypasses user confirmation.
+     */
+    fun dismissSystemDialogIfOpen(): Boolean {
+        val windowPkg = runCatching { rootInActiveWindow?.packageName?.toString() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        val pkg = (windowPkg ?: activeForegroundPackage).orEmpty().lowercase()
+        if (pkg == "com.android.systemui" || pkg == packageName.lowercase()) {
+            return performGlobalAction(GLOBAL_ACTION_BACK)
+        }
+        return false
+    }
+
     suspend fun triggerShutter(settings: ShutterbeamSettings): Boolean {
         if (settings.autoDetectShutter) {
             val root = runCatching { rootInActiveWindow }.getOrNull()

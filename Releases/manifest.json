@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-17T22:17:20Z",
+    "updatedAtUtc":  "2026-12-17T22:29:48Z",
     "core":  {
-                 "versionCode":  3,
-                 "versionName":  "1.2.0",
+                 "versionCode":  4,
+                 "versionName":  "1.3.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "1490e3963e6aab2cc5565b4e1357bc8f14fafa155d4d7627377faac6c1068319",
-                 "sizeBytes":  13314702,
-                 "notes":  "v1.2.0: Wake phone + secure camera launch, Camera Closed detection, front/back flip + button guide, Keep Backlight On option, CODEC_PAL8 + zero-copy MediaProjection, removed demo dev clutter"
+                 "sha256":  "ce16274b186a224d6753c140d134536b1083a47db53f18379e5ef4916d5fbae5",
+                 "sizeBytes":  13314962,
+                 "notes":  "v1.3.0: Auto-prompt MediaProjection when camera opens, fallback to Accessibility capture if dismissed, dismiss prompt cleanly if watch shutter is pressed"
              },
     "watchapps":  [
                       {

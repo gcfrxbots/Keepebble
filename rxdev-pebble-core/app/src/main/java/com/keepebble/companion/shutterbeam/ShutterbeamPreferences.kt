@@ -19,6 +19,7 @@ data class ShutterbeamSettings(
     val switchLandscapeTapYFrac: Float = 0.18f,
     val cropTopFrac: Float = 0.14f,
     val cropBottomFrac: Float = 0.78f,
+    val autoPromptHighFps: Boolean = true,
     val keepBacklightOn: Boolean = true,
     val bleThrottleBytesPerSec: Int = ShutterbeamPreferences.DEFAULT_BLE_BYTES_PER_SEC,
 )
@@ -44,6 +45,7 @@ class ShutterbeamPreferences(context: Context) {
         switchLandscapeTapYFrac = prefs.getFloat(KEY_SWITCH_LANDSCAPE_Y, 0.18f).coerceIn(0.05f, 0.95f),
         cropTopFrac = prefs.getFloat(KEY_CROP_TOP, 0.14f).coerceIn(0.0f, 0.45f),
         cropBottomFrac = prefs.getFloat(KEY_CROP_BOTTOM, 0.78f).coerceIn(0.50f, 1.0f),
+        autoPromptHighFps = prefs.getBoolean(KEY_AUTO_PROMPT_HIGH_FPS, true),
         keepBacklightOn = prefs.getBoolean(KEY_KEEP_BACKLIGHT, true),
         bleThrottleBytesPerSec = prefs.getInt(KEY_BLE_THROTTLE, DEFAULT_BLE_BYTES_PER_SEC),
     )
@@ -65,6 +67,7 @@ class ShutterbeamPreferences(context: Context) {
             .putFloat(KEY_SWITCH_LANDSCAPE_Y, next.switchLandscapeTapYFrac.coerceIn(0.05f, 0.95f))
             .putFloat(KEY_CROP_TOP, next.cropTopFrac.coerceIn(0.0f, 0.45f))
             .putFloat(KEY_CROP_BOTTOM, next.cropBottomFrac.coerceIn(0.50f, 1.0f))
+            .putBoolean(KEY_AUTO_PROMPT_HIGH_FPS, next.autoPromptHighFps)
             .putBoolean(KEY_KEEP_BACKLIGHT, next.keepBacklightOn)
             .putInt(KEY_BLE_THROTTLE, next.bleThrottleBytesPerSec)
             .apply()
@@ -88,6 +91,7 @@ class ShutterbeamPreferences(context: Context) {
         private const val KEY_SWITCH_LANDSCAPE_Y = "switch_landscape_y"
         private const val KEY_CROP_TOP = "crop_top"
         private const val KEY_CROP_BOTTOM = "crop_bottom"
+        private const val KEY_AUTO_PROMPT_HIGH_FPS = "auto_prompt_high_fps"
         private const val KEY_KEEP_BACKLIGHT = "keep_backlight_on"
         private const val KEY_BLE_THROTTLE = "ble_throttle_bps"
     }

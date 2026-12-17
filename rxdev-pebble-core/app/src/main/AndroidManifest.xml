@@ -60,6 +60,14 @@
             android:label="Sign in to Google Keep"
             android:theme="@style/Theme.RxDevPebbleCore" />
 
+        <activity
+            android:name=".shutterbeam.MediaProjectionPromptActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RxDevPebbleCore.Translucent" />
+
         <service
             android:name=".pebble.KeepPebbleListenerService"
             android:exported="true"

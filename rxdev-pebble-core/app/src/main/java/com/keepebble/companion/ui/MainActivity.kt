@@ -474,6 +474,9 @@ private fun RxDevPebbleCoreApp(
                 onToggleKeepBacklight = { keepOn ->
                     shutterbeamModule.updateSettings { it.copy(keepBacklightOn = keepOn) }
                 },
+                onToggleAutoPromptHighFps = { autoPrompt ->
+                    shutterbeamModule.updateSettings { it.copy(autoPromptHighFps = autoPrompt) }
+                },
                 onToggleHighFps = {
                     if (projectionRunning) {
                         ShutterbeamMediaProjectionService.stop(context)
@@ -1157,6 +1160,7 @@ private fun ShutterbeamScreen(
     onPresetChange: (Int) -> Unit,
     onCropChange: (Float, Float) -> Unit,
     onToggleKeepBacklight: (Boolean) -> Unit,
+    onToggleAutoPromptHighFps: (Boolean) -> Unit,
     onToggleHighFps: () -> Unit,
 ) {
     val settings = state.settings
@@ -1345,6 +1349,29 @@ private fun ShutterbeamScreen(
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-prompt High-FPS on camera open", color = RxTextPrimary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Prompts when Camera opens; falls back to standard capture if dismissed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoPromptHighFps,
+                                onCheckedChange = onToggleAutoPromptHighFps,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = if (projectionRunning) {
                                 "High-FPS Mode armed — stays ready across sessions and pauses automatically when Camera closes."

@@ -1,9 +1,11 @@
 package com.keepebble.companion.core
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.util.Log
 import com.keepebble.companion.pebble.EmulatorBridgeClient
 import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
+import com.keepebble.companion.shutterbeam.MediaProjectionPromptActivity
 import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
 import com.keepebble.companion.shutterbeam.ShutterbeamMediaProjectionService
 import com.keepebble.companion.shutterbeam.ShutterbeamPreferences
@@ -70,6 +72,10 @@ class ShutterbeamModule(
     private var cameraLaunchGraceUntilMs: Long = 0L
     @Volatile
     private var cameraClosedNotified: Boolean = false
+    @Volatile
+    private var projectionPromptDismissedForCameraSession: Boolean = false
+    @Volatile
+    private var projectionPromptRequestedForCameraSession: Boolean = false
 
     override val id: String = MODULE_ID
     override val watchappUuid: UUID = ShutterbeamProtocol.WATCHAPP_UUID
@@ -102,6 +108,8 @@ class ShutterbeamModule(
         val st = prefs.load()
         cameraLaunchGraceUntilMs = System.currentTimeMillis() + CAMERA_LAUNCH_GRACE_MS
         cameraClosedNotified = false
+        projectionPromptDismissedForCameraSession = false
+        projectionPromptRequestedForCameraSession = false
         RxShutterAccessibilityService.wakeScreenAndLaunchCamera(appContext, st.cameraPackage)
         startStreamingLoop(watch)
     }
@@ -126,6 +134,8 @@ class ShutterbeamModule(
                 val latest = prefs.load()
                 cameraLaunchGraceUntilMs = System.currentTimeMillis() + CAMERA_LAUNCH_GRACE_MS
                 cameraClosedNotified = false
+                projectionPromptDismissedForCameraSession = false
+                projectionPromptRequestedForCameraSession = false
                 RxShutterAccessibilityService.wakeScreenAndLaunchCamera(appContext, latest.cameraPackage)
                 encoder.reset()
                 startStreamingLoop(watch ?: activeWatch)
@@ -189,6 +199,11 @@ class ShutterbeamModule(
     }
 
     private fun isCameraOpen(settings: ShutterbeamSettings): Boolean {
+        if (MediaProjectionPromptActivity.isShowing.value ||
+            System.currentTimeMillis() - MediaProjectionPromptActivity.lastPromptClosedMs < PROMPT_GRACE_MS
+        ) {
+            return true
+        }
         if (System.currentTimeMillis() < cameraLaunchGraceUntilMs) {
             return true
         }
@@ -229,6 +244,8 @@ class ShutterbeamModule(
                     if (!isCameraOpen(settings)) {
                         if (!cameraClosedNotified) {
                             cameraClosedNotified = true
+                            projectionPromptDismissedForCameraSession = false
+                            projectionPromptRequestedForCameraSession = false
                             encoder.reset()
                             smoothedFps = 0f
                             sendStatus(
@@ -250,7 +267,49 @@ class ShutterbeamModule(
 
                     if (cameraClosedNotified) {
                         cameraClosedNotified = false
+                        projectionPromptDismissedForCameraSession = false
+                        projectionPromptRequestedForCameraSession = false
                         encoder.reset()
+                    }
+
+                    val a11yService = RxShutterAccessibilityService.instance
+                    val readyToPrompt = if (a11yService != null) {
+                        a11yService.isCameraInForeground(settings.cameraPackage)
+                    } else {
+                        System.currentTimeMillis() >= cameraLaunchGraceUntilMs - 2000L
+                    }
+                    val km = appContext.getSystemService(KeyguardManager::class.java)
+                    val deviceLocked = km?.isKeyguardLocked == true
+                    if (settings.autoPromptHighFps &&
+                        !ShutterbeamMediaProjectionService.isRunning.value &&
+                        !projectionPromptRequestedForCameraSession &&
+                        !projectionPromptDismissedForCameraSession &&
+                        !MediaProjectionPromptActivity.isShowing.value &&
+                        readyToPrompt &&
+                        !deviceLocked
+                    ) {
+                        projectionPromptRequestedForCameraSession = true
+                        MediaProjectionPromptActivity.onDismissedCallback = {
+                            projectionPromptDismissedForCameraSession = true
+                        }
+                        if (MediaProjectionPromptActivity.launch(appContext)) {
+                            _uiState.update {
+                                it.copy(
+                                    captureSourceLabel = "Waiting for High-FPS prompt",
+                                    lastStatusNote = "Approve High-FPS or dismiss/press Shutter for standard capture",
+                                )
+                            }
+                            sendStatus(
+                                status = ShutterbeamProtocol.STATUS_STARTING,
+                                message = "Approve High-FPS?",
+                                targetWatch = targetWatch,
+                            )
+                        }
+                    }
+
+                    if (MediaProjectionPromptActivity.isShowing.value) {
+                        delay(120L)
+                        continue
                     }
 
                     val preset = settings.preset.toUByte()
@@ -412,6 +471,8 @@ class ShutterbeamModule(
         streamJob?.cancel()
         streamJob = null
         cameraClosedNotified = false
+        projectionPromptDismissedForCameraSession = false
+        projectionPromptRequestedForCameraSession = false
         _uiState.update { it.copy(streaming = false, fps = 0f, captureSourceLabel = "Standby") }
     }
 
@@ -442,7 +503,21 @@ class ShutterbeamModule(
         }
 
         val settings = prefs.load()
-        val triggered = RxShutterAccessibilityService.instance?.triggerShutter(settings) ?: false
+        val a11y = RxShutterAccessibilityService.instance
+        if (MediaProjectionPromptActivity.isShowing.value ||
+            System.currentTimeMillis() - MediaProjectionPromptActivity.lastPromptClosedMs < 250L
+        ) {
+            projectionPromptDismissedForCameraSession = true
+            projectionPromptRequestedForCameraSession = true
+            MediaProjectionPromptActivity.dismissIfShowing(a11y)
+            delay(260L)
+            if (a11y != null && !a11y.isCameraInForeground(settings.cameraPackage)) {
+                RxShutterAccessibilityService.launchCameraPackage(appContext, settings.cameraPackage)
+                delay(280L)
+            }
+        }
+
+        val triggered = a11y?.triggerShutter(settings) ?: false
 
         _uiState.update {
             it.copy(
@@ -571,5 +646,6 @@ class ShutterbeamModule(
         const val MODULE_ID = "shutterbeam"
         private const val TAG = "ShutterbeamModule"
         private const val CAMERA_LAUNCH_GRACE_MS = 3000L
+        private const val PROMPT_GRACE_MS = 1500L
     }
 }

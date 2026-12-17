@@ -1,0 +1,48 @@
+{
+    "schemaVersion":  1,
+    "repo":  "gcfrxbots/rxdev-pebble-core",
+    "branch":  "main",
+    "updatedAtUtc":  "2026-12-17T21:55:59Z",
+    "core":  {
+                 "versionCode":  2,
+                 "versionName":  "1.1.0",
+                 "file":  "rxdev-pebble-core.apk",
+                 "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
+                 "sha256":  "95d4850b31f4593688336f551bd3cf77fea01b1d0c1e37daf193845fc04585b4",
+                 "sizeBytes":  13298286,
+                 "notes":  "v1.1.0: High-FPS Shutterbeam streaming (256-color micro-dither, PAL4/SOLID compression, zero-stall pipeline)"
+             },
+    "watchapps":  [
+                      {
+                          "id":  "keepebble",
+                          "name":  "Keepebble",
+                          "watchappUuid":  "8c4a2e10-7b3d-4f6a-9c5e-1d8a3f7b2e01",
+                          "version":  "1.0.0",
+                          "platforms":  [
+                                            "emery",
+                                            "basalt",
+                                            "chalk",
+                                            "diorite"
+                                        ],
+                          "file":  "keepebble.pbw",
+                          "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/keepebble.pbw",
+                          "sha256":  "81e39d4beb6a805179b33cd0e5e561e38429a9f33f5c9e579149bd512831b28f",
+                          "sizeBytes":  142821,
+                          "notes":  "v1.0.0: Keepebble Google Keep watchapp"
+                      },
+                      {
+                          "id":  "shutterbeam",
+                          "name":  "Shutterbeam",
+                          "watchappUuid":  "9d5b3f21-8c4e-4a7b-8d6f-2e9b4a8c3f02",
+                          "version":  "1.1.0",
+                          "platforms":  [
+                                            "emery"
+                                        ],
+                          "file":  "shutterbeam.pbw",
+                          "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/shutterbeam.pbw",
+                          "sha256":  "6d135332814e44e0a6e6c5f52ac33b8f1d01d8206b65b4d35d98843fc9bb025d",
+                          "sizeBytes":  12462,
+                          "notes":  "v1.1.0: 256-color micro-dither decoder, PAL4/PAL2/SOLID/PACK6 codecs, 3-6+ FPS streaming"
+                      }
+                  ]
+}

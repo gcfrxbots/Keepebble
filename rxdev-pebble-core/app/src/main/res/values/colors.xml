@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rx_icon_background">#A52929</color>
+    <color name="rx_bg_dark">#1A1A1A</color>
+    <color name="rx_surface_charcoal">#262626</color>
+    <color name="rx_red_accent">#A52929</color>
+</resources>

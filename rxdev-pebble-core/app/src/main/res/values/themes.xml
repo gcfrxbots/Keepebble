@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RxDevPebbleCore" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/rx_bg_dark</item>
+        <item name="android:statusBarColor">@color/rx_bg_dark</item>
+        <item name="android:navigationBarColor">@color/rx_bg_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.Keepebble" parent="Theme.RxDevPebbleCore" />
+</resources>

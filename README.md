@@ -1,13 +1,11 @@
-# Keepebble (Pebble Time 2 / `emery`)
+# RxDev Pebble Core & Keepebble
 
-A standalone Google Keep checklist app for the **Pebble Time 2 (`emery`)** paired with a zero-server **Android Companion App** using `PebbleKitAndroid2`.
+A unified **Android companion hub (`RxDev Pebble Core`)** paired with standalone **Pebble watchapps** (`emery` / Pebble Time 2, `basalt`, `chalk`, `diorite`) powered by `PebbleKitAndroid2`.
 
-- **No external Python server** — authenticates and syncs directly from your Android phone to Google Keep using a clean Kotlin port of `gkeepapi` + `gpsoauth`.
-- **Clean, fun Pebble-esque UI** — color-coded Keep header bar matching your note color, custom rounded checkboxes, green checkmarks + strikethrough on completed items, LRA haptics, and persistent offline caching on the watch.
-- **Voice-to-text adding** — uses Pebble's native `DictationSession` (via the `+ Add by voice` row or **Long-Press Select** from anywhere).
-- **Single-list instant launch + Multi-list support** — opens straight into your default list (auto-detects **Shopping List**), with a color-swatched **List Picker** via **Long-Press Up** or the `Switch list` row.
+- **RxDev Pebble Core (`rxdev-pebble-core/`):** Central dark-mode Android companion app designed to host and communicate with **multiple Pebble apps concurrently** by watchapp UUID (`PebbleCoreRouter` + `PebbleAppModule`), with a hierarchical dashboard (`Keepebble: Active`, reserved slots for upcoming RxDev apps, plus shared watch connection and battery settings).
+- **Keepebble (`keepebble-app/`):** Standalone zero-server Google Keep checklist watchapp built in C with a color-coded Keep header bar, touch & button controls, native voice dictation, persistent offline flash caching, binary-batched sync, and fun animations.
 
-Note: This was built primarily using Gemini and Antigravity, with manual PebbleKitAndroid2 implementation to integrate the watch communication. All auth flows and GUI design were built manually. 
+Note: This was built primarily using Gemini and Antigravity, with manual PebbleKitAndroid2 implementation to integrate the watch communication. All auth flows and GUI design were built manually.
 
 ---
 
@@ -15,75 +13,124 @@ Note: This was built primarily using Gemini and Antigravity, with manual PebbleK
 
 ```text
 Keepebble/
-├── docs/protocol.md          # Shared AppMessage UUID, keys, and opcodes
-├── pebble-app/               # Pebble C watchapp targeting emery (Pebble Time 2)
+├── docs/protocol.md                # Shared AppMessage UUID, keys, and opcodes
+├── rxdev-pebble-core/              # Central Android companion hub ("RxDev Pebble Core")
+│   ├── keep-core/                  # Pure Kotlin JVM module: gpsoauth + KeepSyncClient + batch protocol tests
+│   └── app/                        # Dark-mode Jetpack Compose hub + PebbleKitAndroid2 multi-app router
+│       └── src/main/java/com/keepebble/companion/core/
+│           ├── PebbleAppModule.kt  # Module interface for any hosted Pebble app
+│           ├── PebbleCoreRouter.kt # Concurrent UUID-keyed watchapp & session router
+│           └── KeepebbleModule.kt  # Hosted Keepebble module
+├── keepebble-app/                  # Pebble C watchapp (emery, basalt, chalk, diorite)
 │   ├── package.json
 │   ├── wscript
-│   ├── Dockerfile            # One-command reproducible Pebble SDK build on Windows/Mac/Linux
+│   ├── Dockerfile                  # Reproducible Pebble SDK build + emery emulator container
 │   └── src/c/
-└── keepebble-companion/        # Kotlin + Jetpack Compose Android companion app
-    ├── keep-core/            # Pure Kotlin JVM module: gpsoauth + KeepSyncClient + unit tests
-    └── app/                  # Android companion app (PebbleKitAndroid2 + Embedded WebView auth)
+├── shutterbeam-app/                # Camera remote shutter + viewfinder watchapp (emery)
+├── Releases/                       # Committed APK + PBW binaries and manifest.json for auto-updates
+│   ├── manifest.json
+│   ├── rxdev-pebble-core.apk
+│   ├── keepebble.pbw
+│   └── shutterbeam.pbw
+├── scripts/stage_releases.ps1      # Copies built APK/PBWs into Releases/ and computes SHA-256 hashes
+└── <future-watchapp>/              # Space for additional RxDev Pebble watchapps
 ```
 
 ---
 
-## Watch Controls (Pebble Time 2)
+## RxDev Pebble Core (Android Companion Hub)
 
-| Button | Action |
-| :--- | :--- |
-| **Up / Down** | Scroll items |
-| **Select** (short press) | Toggle checkbox (optimistic instant update + haptic pulse + Keep sync) |
-| **Select** (long press) | Voice-to-text (`DictationSession`) to add a new item |
-| **Up** (long press) | Open multi-list picker (also available via the `Switch list` row) |
-| **Down** (long press) | Force manual sync with Google Keep |
-| **Back** | Close list picker / exit app |
+- **Multi-app concurrent routing:** `KeepPebbleListenerService` and `EmulatorBridgeClient` delegate incoming AppMessage dictionaries and watchapp open/close lifecycle events to `PebbleCoreRouter`, which isolates each module by its `UUID` so multiple watchapps can sync simultaneously without blocking one another.
+- **Hierarchical menu navigation:**
+  - **Dashboard:** Shows connected watch status, active module statuses (`Keepebble: Active`, `Setup Required`, `Syncing...`, `Paused`), upcoming module slots, and shared **Core System** settings.
+  - **App Sub-Menus (e.g. `Keepebble`):** Dedicated screen for pausing/resuming the module on watch, Google Keep WebView / Master Token authentication, checklist selection, sync interval (`15s` / `30s` / `60s` / `Off`), quick-add preview, and **Kitty Intrusion** odds (`0–100%`).
+  - **Core System Screens:** Shared **Watch & Dev Bridge** (Pebble hardware status, Docker `emery` bridge toggle, and registered UUID route table), **Background Sync & Battery**, and **Software Updates** (automatic GitHub release checker & SHA-256 verified installer).
+- **Security & reliability:** Zero external server; credentials and OAuth tokens are stored in fail-closed `EncryptedSharedPreferences`, cached Keep data is encrypted with Android Keystore AES-256-GCM (`keep_state_cache.enc`), and `WorkManager` (`KeepPeriodicSyncWorker`) keeps caches warm roughly once an hour on connected battery.
+
+### Adding a New Pebble App to Core
+
+1. Add the watchapp project alongside `keepebble-app/` (for example, `<app-name>/`).
+2. Implement `PebbleAppModule` for the new watchapp's `UUID` and AppMessage handlers.
+3. Register the module in `PebbleCoreRouter` inside `KeepebbleApplication.kt` and add its sub-menu route to `MainActivity.kt`.
 
 ---
 
-## Building the Pebble Watchapp (`.pbw`)
+## Keepebble Watchapp (`keepebble-app/`)
+
+- **Fast startup & sync:** Starts `MSG_W2P_INIT` on launch while showing a 700ms clockwise line-art Keep lightbulb animation, verifies cache freshness with 32-bit FNV-1a digests, and receives packed binary batches (`MSG_P2W_ITEM_BATCH` / `MSG_P2W_LIST_META_BATCH`).
+- **Rich UI & animations:** Color-matched header bar (`GColorYellow`, `GColorMayGreen`, `GColorCobaltBlue`, etc.), animated header sync lightbulb, strikethrough draw animation on checkoff, live-sync pop-in highlights, and a configurable **Kitty Intrusion** Easter egg.
+
+### Watch Controls (Pebble Time 2 / `emery` & Classic Buttons)
+
+| Input | Action |
+| :--- | :--- |
+| **Up / Down** or **Touch Drag** | Scroll checklist items smoothly (with flick momentum on touchscreens) |
+| **Select** or **Touch Press-and-Hold** | Toggle item checkbox (single tap is ignored to prevent mistaps) |
+| **`+ Add by voice`** or **Long-Press Select** | Dictate a new item via Pebble `DictationSession` (punctuation stripped automatically) |
+| **Back** *(inside a list)* | Open **Your Lists** picker (single tap or **Select** switches lists; **Refresh** row at bottom) |
+| **Back** *(on Your Lists)* | Close app |
+
+---
+
+## Building `keepebble-app` (`.pbw`)
 
 ### Option 1: Using Docker (easiest on Windows)
 ```powershell
-cd pebble-app
+cd keepebble-app
 docker build -t keepebble-builder .
 docker run --rm -v "${PWD}:/app" keepebble-builder pebble build
 ```
-Output: `pebble-app/build/pebble-app.pbw`
+Output: `keepebble-app/build/app.pbw`
 
 ### Option 2: Native `pebble-tool` (WSL2 / Linux / macOS)
 ```bash
 uv tool install pebble-tool --python 3.13
 pebble sdk install latest
-cd pebble-app
+cd keepebble-app
 pebble build
 pebble install --emulator emery   # Preview in the Pebble Time 2 emulator
 ```
 
 ---
 
-## Building the Android Companion App (`.apk`)
+## Building `rxdev-pebble-core` (`.apk`)
 
-### Run Keep Sync & Protocol Unit Tests (JVM, no Android SDK required)
+### Run Unit Tests (`keep-core` & `PebbleCoreRouter`)
 ```powershell
-cd keepebble-companion
-.\gradlew.bat :keep-core:test
+cd rxdev-pebble-core
+.\gradlew.bat :keep-core:test :app:testDebugUnitTest
 ```
 
-### Build the Android Companion APK
-Open `keepebble-companion/` in **Android Studio**, or from the command line (with `ANDROID_HOME` set):
+### Build Debug & Release APKs
+Open `rxdev-pebble-core/` in **Android Studio**, or build from the command line (or via the `keepebble-android-builder` Docker image):
 ```powershell
-cd keepebble-companion
-.\gradlew.bat :app:assembleDebug
+cd rxdev-pebble-core
+.\gradlew.bat :app:assembleDebug :app:assembleRelease
 ```
-Output: `keepebble-companion/app/build/outputs/apk/debug/app-debug.apk`
+Outputs:
+- `rxdev-pebble-core/app/build/outputs/apk/debug/app-debug.apk`
+- `rxdev-pebble-core/app/build/outputs/apk/release/app-release.apk`
 
 ---
 
 ## First-Time Setup on Phone & Watch
 
-1. Install `app-debug.apk` on your Android phone.
-2. Sideload `pebble-app/build/pebble-app.pbw` onto your Pebble Time 2 via the Core Devices Pebble app.
-3. Open **Keepebble** on your Android phone, enter your Google email, and tap **Sign in with Google** (or expand **Advanced: Paste Master Token** if you prefer supplying an `aas_et/...` token manually).
-4. Star your default list (**Shopping List** is auto-selected if present) and check any additional lists you want available in the watch picker.
-5. Open **Keepebble** on your Pebble Time 2 — your list syncs automatically!
+1. Install `app-release.apk` (or `app-debug.apk`) on your Android phone — it installs as **RxDev Pebble Core**.
+2. Sideload `keepebble-app/build/app.pbw` onto your Pebble watch via the Core Devices Pebble app.
+3. Open **RxDev Pebble Core**, tap **Keepebble**, enter your Google email, and tap **Sign in with Google** (or expand **Advanced: Paste Master Token** to supply an `aas_et/...` token manually).
+4. Star your default list (**Shopping List** is auto-selected if present) and select which checklists appear on your watch.
+5. Open **Keepebble** on your Pebble — your lists sync automatically.
+
+---
+
+## Releases & GitHub Self-Updates
+
+**RxDev Pebble Core** automatically checks `Releases/manifest.json` on the public GitHub repository (`https://github.com/gcfrxbots/rxdev-pebble-core`) for newer versions of both itself (`.apk`) and hosted Pebble watchapps (`.pbw`):
+
+- **In-app Updates (`CORE SYSTEM -> Software Updates`):**
+  - Checks automatically on launch (6-hour cooldown) and every 12 hours in the background via `UpdateCheckWorker`.
+  - Verifies every downloaded `.apk` and `.pbw` against its `sha256` checksum in `Releases/manifest.json` before prompting Android's package installer or handing the `.pbw` directly to the Pebble companion app.
+- **Publishing a New Release:**
+  1. Bump `versionCode` / `versionName` in `rxdev-pebble-core/app/build.gradle.kts` (and/or `version` in `keepebble-app/package.json` or `shutterbeam-app/package.json`) and rebuild the release APK and `.pbw` files.
+  2. Run `.\scripts\stage_releases.ps1` to copy `rxdev-pebble-core.apk`, `keepebble.pbw`, and `shutterbeam.pbw` into `Releases/` and regenerate `Releases/manifest.json` with updated SHA-256 hashes.
+  3. Commit and push `Releases/` to `main`.

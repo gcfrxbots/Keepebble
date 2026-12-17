@@ -1,0 +1,515 @@
+package com.keepebble.companion.core
+
+import android.content.Context
+import android.util.Log
+import com.keepebble.companion.pebble.EmulatorBridgeClient
+import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
+import com.keepebble.companion.shutterbeam.DemoCameraFeedGenerator
+import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
+import com.keepebble.companion.shutterbeam.ShutterbeamMediaProjectionService
+import com.keepebble.companion.shutterbeam.ShutterbeamPreferences
+import com.keepebble.companion.shutterbeam.ShutterbeamSettings
+import com.keepebble.core.shutterbeam.ShutterbeamFrameEncoder
+import com.keepebble.core.shutterbeam.ShutterbeamProtocol
+import io.rebble.pebblekit2.client.DefaultPebbleSender
+import io.rebble.pebblekit2.common.model.PebbleDictionary
+import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
+import io.rebble.pebblekit2.common.model.TransmissionResult
+import io.rebble.pebblekit2.common.model.WatchIdentifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+data class ShutterbeamUiState(
+    val settings: ShutterbeamSettings = ShutterbeamSettings(),
+    val streaming: Boolean = false,
+    val fps: Float = 0f,
+    val lastFrameBytes: Int = 0,
+    val lastDirtyTiles: Int = 0,
+    val shutterCount: Int = 0,
+    val captureSourceLabel: String = "Standby",
+    val lastStatusNote: String? = null,
+)
+
+/**
+ * Shutterbeam module hosted inside RxDev Pebble Core.
+ * Streams live phone screen / demo viewfinder frames to Pebble Time 2 (emery) and
+ * triggers the stock Xiaomi Camera shutter via Accessibility gestures.
+ */
+class ShutterbeamModule(
+    context: Context,
+    private val prefs: ShutterbeamPreferences,
+    private val emulatorBridgeClient: EmulatorBridgeClient?,
+    private val scope: CoroutineScope,
+) : PebbleAppModule {
+
+    private val appContext = context.applicationContext
+    private val encoder = ShutterbeamFrameEncoder()
+    private val demoFeed = DemoCameraFeedGenerator()
+    private val sendMutex = Mutex()
+
+    private var streamJob: Job? = null
+    @Volatile
+    private var activeWatch: WatchIdentifier? = null
+    @Volatile
+    private var pendingShutterAbortId: Long = 0L
+    @Volatile
+    private var shutterPauseUntilMs: Long = 0L
+
+    override val id: String = MODULE_ID
+    override val watchappUuid: UUID = ShutterbeamProtocol.WATCHAPP_UUID
+
+    private val _uiState = MutableStateFlow(ShutterbeamUiState(settings = prefs.load()))
+    val uiState: StateFlow<ShutterbeamUiState> = _uiState.asStateFlow()
+
+    private val _summaryFlow = MutableStateFlow(buildSummary(_uiState.value))
+    override val summaryFlow: StateFlow<PebbleModuleSummary> = _summaryFlow.asStateFlow()
+
+    init {
+        scope.launch {
+            combine(
+                uiState,
+                RxShutterAccessibilityService.isConnected,
+                ShutterbeamMediaProjectionService.isRunning,
+            ) { st, _, _ ->
+                buildSummary(st)
+            }.collect { summary ->
+                _summaryFlow.value = summary
+            }
+        }
+    }
+
+    override fun isReadyForWatch(): Boolean = prefs.load().enabled
+
+    override suspend fun onWatchAppOpened(watch: WatchIdentifier) {
+        if (!isReadyForWatch()) return
+        activeWatch = watch
+        val st = prefs.load()
+        if (!st.demoFeedEnabled) {
+            RxShutterAccessibilityService.launchCameraPackage(appContext, st.cameraPackage)
+        }
+        startStreamingLoop(watch)
+    }
+
+    override suspend fun onWatchAppClosed(watch: WatchIdentifier) {
+        stopStreamingLoop()
+    }
+
+    override suspend fun onWatchMessage(data: PebbleDictionary, watch: WatchIdentifier?) {
+        val current = prefs.load()
+        if (!current.enabled) return
+        if (watch != null) {
+            activeWatch = watch
+        }
+
+        val msgType = data.getUInt(ShutterbeamProtocol.KEY_MSG_TYPE)?.toUByte() ?: return
+        when (msgType) {
+            ShutterbeamProtocol.MSG_W2P_START -> {
+                data.getUInt(ShutterbeamProtocol.KEY_PRESET)?.toInt()?.let { watchPreset ->
+                    updateSettings { it.copy(preset = watchPreset.coerceIn(0, 3)) }
+                }
+                val latest = prefs.load()
+                if (!latest.demoFeedEnabled) {
+                    RxShutterAccessibilityService.launchCameraPackage(appContext, latest.cameraPackage)
+                }
+                encoder.reset()
+                startStreamingLoop(watch ?: activeWatch)
+            }
+
+            ShutterbeamProtocol.MSG_W2P_SET_PRESET -> {
+                val presetVal = data.getUInt(ShutterbeamProtocol.KEY_PRESET)?.toInt() ?: return
+                updateSettings { it.copy(preset = presetVal.coerceIn(0, 3)) }
+                encoder.reset()
+            }
+
+            ShutterbeamProtocol.MSG_W2P_FRAME_ACK -> {
+                // Fire-and-forget streaming no longer blocks on watch-to-phone ACKs.
+            }
+
+            ShutterbeamProtocol.MSG_W2P_SHUTTER -> {
+                val timerSec = data.getUInt(ShutterbeamProtocol.KEY_TIMER_SEC)?.toInt() ?: 0
+                handleShutterRequest(timerSec, watch ?: activeWatch)
+            }
+
+            ShutterbeamProtocol.MSG_W2P_STOP -> {
+                stopStreamingLoop()
+            }
+        }
+    }
+
+    fun updateSettings(transform: (ShutterbeamSettings) -> ShutterbeamSettings) {
+        val next = prefs.update(transform)
+        encoder.reset()
+        _uiState.update { it.copy(settings = next) }
+        if (next.bleThrottleBytesPerSec != emulatorBridgeClient?.bleThrottleBytesPerSec?.value) {
+            emulatorBridgeClient?.setBleThrottleBytesPerSec(next.bleThrottleBytesPerSec)
+        }
+    }
+
+    fun testLaunchCamera(): Boolean {
+        val pkg = prefs.load().cameraPackage
+        return RxShutterAccessibilityService.launchCameraPackage(appContext, pkg)
+    }
+
+    fun triggerShutterFromPhone(): Job = scope.launch {
+        handleShutterRequest(timerSec = 0, targetWatch = activeWatch)
+    }
+
+    suspend fun launchWatchapp(): Boolean {
+        if (emulatorBridgeClient?.isEnabled == true) {
+            return emulatorBridgeClient.connectedWatchName.value != null
+        }
+        val sender = runCatching { DefaultPebbleSender(appContext) }.getOrNull() ?: return false
+        return try {
+            val res = sender.startAppOnTheWatch(watchappUuid, null)
+            res != null && res.values.any { it is TransmissionResult.Success }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to launch Shutterbeam on watch", t)
+            false
+        } finally {
+            runCatching { sender.close() }
+        }
+    }
+
+    private fun startStreamingLoop(targetWatch: WatchIdentifier?) {
+        if (streamJob?.isActive == true) {
+            return
+        }
+        streamJob = scope.launch(Dispatchers.Default) {
+            _uiState.update { it.copy(streaming = true, lastStatusNote = "Streaming active") }
+            encoder.reset()
+
+            var stillHalfFrames = 0
+            var wasHiResAdaptive = false
+            var lastTickMs = System.currentTimeMillis()
+            var smoothedFps = 0f
+            val initialThrottle = prefs.load().bleThrottleBytesPerSec
+            var measuredBps = when {
+                emulatorBridgeClient?.isEnabled == true && initialThrottle > 0 -> initialThrottle.toFloat()
+                emulatorBridgeClient?.isEnabled == true -> 24_000f
+                else -> 9_500f
+            }
+            var persistentSender: DefaultPebbleSender? = null
+
+            try {
+                while (isActive && prefs.load().enabled) {
+                    val now = System.currentTimeMillis()
+                    if (now < shutterPauseUntilMs) {
+                        delay(35L)
+                        continue
+                    }
+
+                    val settings = prefs.load()
+                    val preset = settings.preset.toUByte()
+                    val gray2Bit = (preset == ShutterbeamProtocol.PRESET_TURBO_GRAY)
+                    val hiRes = when (preset) {
+                        ShutterbeamProtocol.PRESET_MAX_DETAIL -> true
+                        ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP -> wasHiResAdaptive
+                        else -> false
+                    }
+                    val color256 = !hiRes && !gray2Bit
+                    val targetW = if (hiRes) ShutterbeamProtocol.EMERY_WIDTH else ShutterbeamProtocol.HALF_WIDTH
+                    val targetH = if (hiRes) ShutterbeamProtocol.EMERY_HEIGHT else ShutterbeamProtocol.HALF_HEIGHT
+
+                    val (pixels, sourceName) = captureNextPixels(settings, targetW, targetH)
+                    if (pixels == null) {
+                        val a11yReady = RxShutterAccessibilityService.isConnected.value
+                        val projReady = ShutterbeamMediaProjectionService.isRunning.value
+                        if (!settings.demoFeedEnabled && !a11yReady && !projReady) {
+                            sendStatus(
+                                status = ShutterbeamProtocol.STATUS_SETUP_REQUIRED,
+                                message = "Enable Shutterbeam Accessibility in Core",
+                                targetWatch = targetWatch,
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    captureSourceLabel = "Accessibility required",
+                                    lastStatusNote = "Enable RxDev Shutterbeam Accessibility service",
+                                )
+                            }
+                            delay(800L)
+                        } else {
+                            delay(35L)
+                        }
+                        continue
+                    }
+
+                    val targetFps = when (preset) {
+                        ShutterbeamProtocol.PRESET_TURBO_GRAY -> 5.0f
+                        ShutterbeamProtocol.PRESET_SMOOTH_COLOR -> 4.2f
+                        ShutterbeamProtocol.PRESET_MAX_DETAIL -> 3.3f
+                        else -> 4.0f
+                    }
+                    val dynamicBudget = (measuredBps / targetFps).toInt().coerceIn(1100, 3200)
+
+                    val encoded = encoder.encodeFrame(
+                        argbPixels = pixels,
+                        width = targetW,
+                        height = targetH,
+                        hiRes = hiRes,
+                        grayscale2Bit = gray2Bit,
+                        color256 = color256,
+                        maxFrameBytes = dynamicBudget,
+                    )
+
+                    if (preset == ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP) {
+                        if (!wasHiResAdaptive) {
+                            if (encoded.dirtyTileCount <= 2 && !encoded.hasPendingDirtyTiles) {
+                                stillHalfFrames++
+                                if (stillHalfFrames >= 4) {
+                                    wasHiResAdaptive = true
+                                    stillHalfFrames = 0
+                                }
+                            } else {
+                                stillHalfFrames = 0
+                            }
+                        } else if (encoded.dirtyTileCount > 12) {
+                            wasHiResAdaptive = false
+                            stillHalfFrames = 0
+                        }
+                    } else {
+                        wasHiResAdaptive = false
+                        stillHalfFrames = 0
+                    }
+
+                    if (encoded.chunks.isEmpty()) {
+                        _uiState.update { it.copy(captureSourceLabel = sourceName, fps = smoothedFps * 0.9f) }
+                        delay(45L)
+                        continue
+                    }
+
+                    val abortSnapshot = pendingShutterAbortId
+                    var sentOk = true
+                    val txStartMs = System.currentTimeMillis()
+                    sendMutex.withLock {
+                        val useBridge = emulatorBridgeClient?.isEnabled == true
+                        val sender = if (useBridge) {
+                            null
+                        } else {
+                            persistentSender ?: runCatching { DefaultPebbleSender(appContext) }.getOrNull()
+                                ?.also { persistentSender = it }
+                        }
+                        for (chunk in encoded.chunks) {
+                            if (!isActive || abortSnapshot != pendingShutterAbortId) {
+                                sentOk = false
+                                break
+                            }
+                            val dict: PebbleDictionary = mapOf(
+                                ShutterbeamProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(
+                                    ShutterbeamProtocol.MSG_P2W_TILE_CHUNK,
+                                ),
+                                ShutterbeamProtocol.KEY_FRAME_ID to PebbleDictionaryItem.UInt16(encoded.frameId),
+                                ShutterbeamProtocol.KEY_FLAGS to PebbleDictionaryItem.UInt8(chunk.flags),
+                                ShutterbeamProtocol.KEY_PRESET to PebbleDictionaryItem.UInt8(preset),
+                                ShutterbeamProtocol.KEY_TILE_DATA to PebbleDictionaryItem.Bytes(chunk.data),
+                            )
+                            if (!sendDict(sender, dict, targetWatch)) {
+                                sentOk = false
+                                if (!useBridge) {
+                                    runCatching { persistentSender?.close() }
+                                    persistentSender = null
+                                }
+                                break
+                            }
+                        }
+                    }
+
+                    if (sentOk) {
+                        val afterMs = System.currentTimeMillis()
+                        val txDt = (afterMs - txStartMs).coerceAtLeast(10L)
+                        if (encoded.totalBytes >= 400) {
+                            val sampleBps = (encoded.totalBytes * 1000f) / txDt.toFloat()
+                            measuredBps = (measuredBps * 0.7f + sampleBps * 0.3f).coerceIn(4_000f, 40_000f)
+                        }
+                        val dt = (afterMs - lastTickMs).coerceAtLeast(1L)
+                        lastTickMs = afterMs
+                        val instFps = 1000f / dt.toFloat()
+                        smoothedFps = if (smoothedFps == 0f) instFps else (smoothedFps * 0.65f + instFps * 0.35f)
+                        _uiState.update {
+                            it.copy(
+                                fps = smoothedFps,
+                                lastFrameBytes = encoded.totalBytes,
+                                lastDirtyTiles = encoded.dirtyTileCount,
+                                captureSourceLabel = sourceName,
+                                lastStatusNote = null,
+                            )
+                        }
+                    } else {
+                        delay(80L)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Shutterbeam stream error", t)
+                _uiState.update { it.copy(lastStatusNote = t.message) }
+            } finally {
+                runCatching { persistentSender?.close() }
+                persistentSender = null
+                _uiState.update { it.copy(streaming = false, fps = 0f, captureSourceLabel = "Standby") }
+            }
+        }
+    }
+
+    private fun stopStreamingLoop() {
+        streamJob?.cancel()
+        streamJob = null
+        _uiState.update { it.copy(streaming = false, fps = 0f, captureSourceLabel = "Standby") }
+    }
+
+    private suspend fun captureNextPixels(
+        settings: ShutterbeamSettings,
+        targetW: Int,
+        targetH: Int,
+    ): Pair<IntArray?, String> {
+        if (settings.demoFeedEnabled) {
+            return demoFeed.renderFrame(targetW, targetH) to "Demo Animated Feed"
+        }
+        val projection = ShutterbeamMediaProjectionService.instance
+        if (projection != null && ShutterbeamMediaProjectionService.isRunning.value) {
+            val px = projection.captureLatestPixels(targetW, targetH, settings.cropTopFrac, settings.cropBottomFrac)
+            if (px != null) return px to "High-FPS Projection"
+        }
+        val a11y = RxShutterAccessibilityService.instance
+        if (a11y != null) {
+            val px = a11y.captureScreen(targetW, targetH, settings.cropTopFrac, settings.cropBottomFrac)
+            if (px != null) return px to "Accessibility Capture"
+        }
+        return null to "Capture unavailable"
+    }
+
+    private suspend fun handleShutterRequest(timerSec: Int, targetWatch: WatchIdentifier?) {
+        pendingShutterAbortId++
+        shutterPauseUntilMs = System.currentTimeMillis() + 450L
+
+        if (timerSec > 0) {
+            delay((timerSec * 1000L).coerceAtMost(10_000L))
+        }
+
+        val settings = prefs.load()
+        val triggered = if (settings.demoFeedEnabled) {
+            demoFeed.triggerFlash()
+            true
+        } else {
+            RxShutterAccessibilityService.instance?.triggerShutter(settings) ?: false
+        }
+
+        _uiState.update {
+            it.copy(
+                shutterCount = if (triggered) it.shutterCount + 1 else it.shutterCount,
+                lastStatusNote = if (triggered) "Shutter triggered!" else "Enable Accessibility to tap shutter",
+            )
+        }
+
+        sendStatus(
+            status = if (triggered) ShutterbeamProtocol.STATUS_SNAPPED else ShutterbeamProtocol.STATUS_SETUP_REQUIRED,
+            message = if (triggered) "Snap!" else "Enable Accessibility",
+            opcode = ShutterbeamProtocol.MSG_P2W_SHUTTER_ACK,
+            targetWatch = targetWatch,
+        )
+    }
+
+    private suspend fun sendStatus(
+        status: UByte,
+        message: String?,
+        opcode: UByte = ShutterbeamProtocol.MSG_P2W_STATUS,
+        targetWatch: WatchIdentifier? = null,
+    ) {
+        val dict: PebbleDictionary = buildMap {
+            put(ShutterbeamProtocol.KEY_MSG_TYPE, PebbleDictionaryItem.UInt8(opcode))
+            put(ShutterbeamProtocol.KEY_STATUS, PebbleDictionaryItem.UInt8(status))
+            if (!message.isNullOrBlank()) {
+                put(ShutterbeamProtocol.KEY_TEXT, PebbleDictionaryItem.Text(message.take(40)))
+            }
+        }
+        sendMutex.withLock {
+            withSender { sender ->
+                sendDict(sender, dict, targetWatch)
+            }
+        }
+    }
+
+    private suspend inline fun withSender(block: (DefaultPebbleSender?) -> Unit) {
+        if (emulatorBridgeClient?.isEnabled == true) {
+            block(null)
+        } else {
+            val sender = runCatching { DefaultPebbleSender(appContext) }.getOrNull() ?: return
+            try {
+                block(sender)
+            } finally {
+                runCatching { sender.close() }
+            }
+        }
+    }
+
+    private suspend fun sendDict(
+        sender: DefaultPebbleSender?,
+        data: PebbleDictionary,
+        targetWatch: WatchIdentifier?,
+    ): Boolean {
+        if (emulatorBridgeClient?.isEnabled == true) {
+            return emulatorBridgeClient.sendDictionary(watchappUuid, data)
+        }
+        val realSender = sender ?: return false
+        val watches = targetWatch?.let { listOf(it) }
+        return try {
+            val res = realSender.sendDataToPebble(watchappUuid, data, watches)
+            res != null && res.values.any { it is TransmissionResult.Success }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Shutterbeam AppMessage send failed", t)
+            false
+        }
+    }
+
+    private fun buildSummary(state: ShutterbeamUiState): PebbleModuleSummary {
+        val settings = state.settings
+        val captureReady = settings.demoFeedEnabled ||
+            RxShutterAccessibilityService.isConnected.value ||
+            ShutterbeamMediaProjectionService.isRunning.value
+
+        val (status, label) = when {
+            !settings.enabled -> ModuleStatus.PAUSED to "Paused"
+            state.streaming -> ModuleStatus.SYNCING to "Streaming"
+            !captureReady -> ModuleStatus.SETUP_REQUIRED to "Setup Required"
+            else -> ModuleStatus.ACTIVE to "Active"
+        }
+
+        val metric = when {
+            !settings.enabled -> "Watch routing paused in Core"
+            state.streaming && state.fps > 0.05f ->
+                "${"%.1f".format(state.fps)} FPS · ${state.lastFrameBytes} B · ${state.captureSourceLabel}"
+            settings.demoFeedEnabled -> "Demo Animated Person Feed ready"
+            !captureReady -> "Enable Accessibility Service for zero-prompt capture"
+            else -> "Ready · ${ShutterbeamProtocol.presetLabel(settings.preset.toUByte())}"
+        }
+
+        return PebbleModuleSummary(
+            id = MODULE_ID,
+            name = "Shutterbeam",
+            subtitle = "Live Camera Viewfinder & Shutter",
+            watchappUuid = watchappUuid,
+            status = status,
+            statusLabel = label,
+            detailMetric = metric,
+            isEnabled = settings.enabled,
+            isPlaceholder = false,
+        )
+    }
+
+    companion object {
+        const val MODULE_ID = "shutterbeam"
+        private const val TAG = "ShutterbeamModule"
+    }
+}

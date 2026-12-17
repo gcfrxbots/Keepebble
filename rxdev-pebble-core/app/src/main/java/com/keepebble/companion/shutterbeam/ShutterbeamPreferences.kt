@@ -1,0 +1,91 @@
+package com.keepebble.companion.shutterbeam
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import com.keepebble.core.shutterbeam.ShutterbeamProtocol
+
+data class ShutterbeamSettings(
+    val enabled: Boolean = true,
+    val cameraPackage: String = "com.android.camera",
+    val preset: Int = ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP.toInt(),
+    val autoDetectShutter: Boolean = true,
+    val portraitTapXFrac: Float = 0.50f,
+    val portraitTapYFrac: Float = 0.87f,
+    val landscapeTapXFrac: Float = 0.89f,
+    val landscapeTapYFrac: Float = 0.50f,
+    val cropTopFrac: Float = 0.14f,
+    val cropBottomFrac: Float = 0.78f,
+    val demoFeedEnabled: Boolean = isRunningOnEmulator(),
+    val bleThrottleBytesPerSec: Int = ShutterbeamPreferences.DEFAULT_BLE_BYTES_PER_SEC,
+)
+
+class ShutterbeamPreferences(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(): ShutterbeamSettings = ShutterbeamSettings(
+        enabled = prefs.getBoolean(KEY_ENABLED, true),
+        cameraPackage = prefs.getString(KEY_CAMERA_PKG, "com.android.camera").orEmpty()
+            .ifBlank { "com.android.camera" },
+        preset = prefs.getInt(KEY_PRESET, ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP.toInt())
+            .coerceIn(0, 3),
+        autoDetectShutter = prefs.getBoolean(KEY_AUTO_DETECT_SHUTTER, true),
+        portraitTapXFrac = prefs.getFloat(KEY_PORTRAIT_X, 0.50f).coerceIn(0.05f, 0.95f),
+        portraitTapYFrac = prefs.getFloat(KEY_PORTRAIT_Y, 0.87f).coerceIn(0.05f, 0.95f),
+        landscapeTapXFrac = prefs.getFloat(KEY_LANDSCAPE_X, 0.89f).coerceIn(0.05f, 0.95f),
+        landscapeTapYFrac = prefs.getFloat(KEY_LANDSCAPE_Y, 0.50f).coerceIn(0.05f, 0.95f),
+        cropTopFrac = prefs.getFloat(KEY_CROP_TOP, 0.14f).coerceIn(0.0f, 0.45f),
+        cropBottomFrac = prefs.getFloat(KEY_CROP_BOTTOM, 0.78f).coerceIn(0.50f, 1.0f),
+        demoFeedEnabled = prefs.getBoolean(KEY_DEMO_FEED, isRunningOnEmulator()),
+        bleThrottleBytesPerSec = prefs.getInt(KEY_BLE_THROTTLE, DEFAULT_BLE_BYTES_PER_SEC),
+    )
+
+    fun update(transform: (ShutterbeamSettings) -> ShutterbeamSettings): ShutterbeamSettings {
+        val next = transform(load())
+        prefs.edit()
+            .putBoolean(KEY_ENABLED, next.enabled)
+            .putString(KEY_CAMERA_PKG, next.cameraPackage.trim().ifBlank { "com.android.camera" })
+            .putInt(KEY_PRESET, next.preset.coerceIn(0, 3))
+            .putBoolean(KEY_AUTO_DETECT_SHUTTER, next.autoDetectShutter)
+            .putFloat(KEY_PORTRAIT_X, next.portraitTapXFrac.coerceIn(0.05f, 0.95f))
+            .putFloat(KEY_PORTRAIT_Y, next.portraitTapYFrac.coerceIn(0.05f, 0.95f))
+            .putFloat(KEY_LANDSCAPE_X, next.landscapeTapXFrac.coerceIn(0.05f, 0.95f))
+            .putFloat(KEY_LANDSCAPE_Y, next.landscapeTapYFrac.coerceIn(0.05f, 0.95f))
+            .putFloat(KEY_CROP_TOP, next.cropTopFrac.coerceIn(0.0f, 0.45f))
+            .putFloat(KEY_CROP_BOTTOM, next.cropBottomFrac.coerceIn(0.50f, 1.0f))
+            .putBoolean(KEY_DEMO_FEED, next.demoFeedEnabled)
+            .putInt(KEY_BLE_THROTTLE, next.bleThrottleBytesPerSec)
+            .apply()
+        return next
+    }
+
+    companion object {
+        const val DEFAULT_BLE_BYTES_PER_SEC = 8192
+        private const val PREFS_NAME = "rxdev_shutterbeam_prefs"
+        private const val KEY_ENABLED = "enabled"
+        private const val KEY_CAMERA_PKG = "camera_pkg"
+        private const val KEY_PRESET = "preset"
+        private const val KEY_AUTO_DETECT_SHUTTER = "auto_detect_shutter"
+        private const val KEY_PORTRAIT_X = "portrait_x"
+        private const val KEY_PORTRAIT_Y = "portrait_y"
+        private const val KEY_LANDSCAPE_X = "landscape_x"
+        private const val KEY_LANDSCAPE_Y = "landscape_y"
+        private const val KEY_CROP_TOP = "crop_top"
+        private const val KEY_CROP_BOTTOM = "crop_bottom"
+        private const val KEY_DEMO_FEED = "demo_feed"
+        private const val KEY_BLE_THROTTLE = "ble_throttle_bps"
+    }
+}
+
+fun isRunningOnEmulator(): Boolean {
+    val fp = Build.FINGERPRINT.lowercase()
+    val model = Build.MODEL.lowercase()
+    val hw = Build.HARDWARE.lowercase()
+    return fp.contains("generic") ||
+        fp.contains("emulator") ||
+        model.contains("emulator") ||
+        model.contains("sdk_gphone") ||
+        hw.contains("goldfish") ||
+        hw.contains("ranchu")
+}

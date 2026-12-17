@@ -1,0 +1,17 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef void (*ShutterUpdateCb)(bool frame_ready);
+typedef void (*ShutterStatusCb)(uint8_t status, const char *text, bool is_shutter_ack);
+
+void comm_init(void);
+void comm_deinit(void);
+void comm_set_callbacks(ShutterUpdateCb frame_cb, ShutterStatusCb status_cb);
+
+void comm_send_start(uint8_t preset);
+void comm_send_shutter(uint8_t timer_sec);
+void comm_send_set_preset(uint8_t preset);
+void comm_send_frame_ack(uint16_t frame_id);
+void comm_send_stop(void);

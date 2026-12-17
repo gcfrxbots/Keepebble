@@ -5,18 +5,28 @@
 Thumbs.db
 
 # Gradle / Android
-keepebble-companion/.gradle/
-keepebble-companion/build/
-keepebble-companion/*/build/
-keepebble-companion/local.properties
-keepebble-companion/captures/
+rxdev-pebble-core/.gradle/
+rxdev-pebble-core/build/
+rxdev-pebble-core/*/build/
+rxdev-pebble-core/local.properties
+rxdev-pebble-core/captures/
 *.apk
+!Releases/
+!Releases/*.apk
+!Releases/**/*.apk
+!Releases/*.pbw
+!Releases/**/*.pbw
+!Releases/manifest.json
 *.aab
 *.jks
 *.keystore
 
 # Pebble SDK
-pebble-app/build/
-pebble-app/node_modules/
-pebble-app/.waf*
-pebble-app/.lock-waf*
+keepebble-app/build/
+keepebble-app/node_modules/
+keepebble-app/.waf*
+keepebble-app/.lock-waf*
+shutterbeam-app/build/
+shutterbeam-app/node_modules/
+shutterbeam-app/.waf*
+shutterbeam-app/.lock-waf*

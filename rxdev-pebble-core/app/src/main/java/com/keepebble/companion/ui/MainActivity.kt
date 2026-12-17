@@ -1,0 +1,2601 @@
+package com.keepebble.companion.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.keepebble.companion.KeepebbleApplication
+import com.keepebble.companion.R
+import com.keepebble.companion.core.KeepebbleModule
+import com.keepebble.companion.core.ModuleStatus
+import com.keepebble.companion.core.PebbleCoreRouter
+import com.keepebble.companion.core.PebbleModuleSummary
+import com.keepebble.companion.core.ShutterbeamModule
+import com.keepebble.companion.core.ShutterbeamUiState
+import com.keepebble.companion.data.KeepRepository
+import com.keepebble.companion.data.KeepUiState
+import com.keepebble.companion.pebble.BackgroundReliabilityHelper
+import com.keepebble.companion.pebble.EmulatorBridgeClient
+import com.keepebble.companion.pebble.KeepSyncForegroundService
+import com.keepebble.companion.pebble.WatchSyncDispatcher
+import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
+import com.keepebble.companion.shutterbeam.ShutterbeamMediaProjectionService
+import com.keepebble.companion.update.DownloadProgressState
+import com.keepebble.companion.update.UpdateManager
+import com.keepebble.companion.update.UpdateUiState
+import com.keepebble.core.keep.KeepChecklist
+import com.keepebble.core.keep.KeepColor
+import com.keepebble.core.keep.KeepSyncClient
+import com.keepebble.core.keep.NewItemPlacement
+import com.keepebble.core.protocol.PebbleProtocol
+import com.keepebble.core.shutterbeam.ShutterbeamProtocol
+import com.keepebble.core.update.UpdateVersionComparator
+import com.keepebble.core.update.WatchappReleaseArtifact
+import io.rebble.pebblekit2.client.DefaultPebbleInfoRetriever
+import io.rebble.pebblekit2.model.ConnectedWatch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class CoreRoute {
+    DASHBOARD,
+    KEEPEBBLE,
+    SHUTTERBEAM,
+    WATCH_CONNECTION,
+    BACKGROUND_SETTINGS,
+    UPDATES,
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as KeepebbleApplication
+        val initialRoute = when (intent?.getStringExtra(EXTRA_OPEN_ROUTE)) {
+            ROUTE_UPDATES -> CoreRoute.UPDATES
+            else -> CoreRoute.DASHBOARD
+        }
+
+        setContent {
+            RxDevTheme {
+                RxDevPebbleCoreApp(
+                    initialRoute = initialRoute,
+                    router = app.pebbleCoreRouter,
+                    repository = app.keepRepository,
+                    shutterbeamModule = app.shutterbeamModule,
+                    dispatcher = app.watchSyncDispatcher,
+                    bridgeClient = app.emulatorBridgeClient,
+                    updateManager = app.updateManager,
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ROUTE = "open_route"
+        const val ROUTE_UPDATES = "updates"
+    }
+}
+
+@Composable
+private fun RxDevPebbleCoreApp(
+    initialRoute: CoreRoute,
+    router: PebbleCoreRouter,
+    repository: KeepRepository,
+    shutterbeamModule: ShutterbeamModule,
+    dispatcher: WatchSyncDispatcher,
+    bridgeClient: EmulatorBridgeClient,
+    updateManager: UpdateManager,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var currentRoute by remember { mutableStateOf(initialRoute) }
+    BackHandler(enabled = currentRoute != CoreRoute.DASHBOARD) {
+        currentRoute = CoreRoute.DASHBOARD
+    }
+
+    val modules by router.modulesFlow.collectAsStateWithLifecycle()
+    val activeSessions by router.activeWatchSessions.collectAsStateWithLifecycle()
+    val uiState by repository.uiState.collectAsStateWithLifecycle()
+    val shutterState by shutterbeamModule.uiState.collectAsStateWithLifecycle()
+    val a11yConnected by RxShutterAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val projectionRunning by ShutterbeamMediaProjectionService.isRunning.collectAsStateWithLifecycle()
+    val bridgeEnabled by bridgeClient.enabled.collectAsStateWithLifecycle()
+    val bridgeUrl by bridgeClient.bridgeUrl.collectAsStateWithLifecycle()
+    val bridgeWatchName by bridgeClient.connectedWatchName.collectAsStateWithLifecycle()
+    val bridgeError by bridgeClient.lastBridgeError.collectAsStateWithLifecycle()
+    val bleThrottleBps by bridgeClient.bleThrottleBytesPerSec.collectAsStateWithLifecycle()
+    val updateState by updateManager.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        updateManager.checkIfStale()
+    }
+
+    val infoRetriever = remember(context) { DefaultPebbleInfoRetriever(context) }
+    val connectedWatches by remember(infoRetriever) {
+        infoRetriever.getConnectedWatches()
+            .catch { emit(emptyList()) }
+            .flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryUnrestricted by remember {
+        mutableStateOf(BackgroundReliabilityHelper.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = BackgroundReliabilityHelper.isIgnoringBatteryOptimizations(context)
+                updateManager.refreshPermissionState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        if (uiState.preferences.keepAliveServiceEnabled) {
+            KeepSyncForegroundService.startAlwaysOn(context)
+        }
+    }
+
+    var emailInput by remember { mutableStateOf(uiState.email.orEmpty()) }
+    var masterTokenInput by remember { mutableStateOf("") }
+    var showAdvancedToken by remember { mutableStateOf(false) }
+    var newItemText by remember { mutableStateOf("") }
+    var watchStatusNote by remember { mutableStateOf<String?>(null) }
+    var bridgeUrlInput by remember(bridgeUrl) { mutableStateOf(bridgeUrl) }
+
+    val webSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val token = result.data?.getStringExtra(GoogleSignInActivity.EXTRA_OAUTH_TOKEN)
+            val returnedEmail = result.data?.getStringExtra(GoogleSignInActivity.EXTRA_EMAIL)
+                ?.ifBlank { emailInput }
+                .orEmpty()
+            if (!token.isNullOrBlank() && returnedEmail.isNotBlank()) {
+                scope.launch {
+                    repository.signInWithOAuthCookie(returnedEmail, token)
+                }
+            }
+        }
+    }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            ShutterbeamMediaProjectionService.start(context, result.resultCode, data)
+        }
+    }
+
+    val activeChecklist = remember(uiState.checklists, uiState.preferences.defaultListId) {
+        KeepSyncClient.findDefaultChecklist(
+            lists = uiState.checklists,
+            preferredListId = uiState.preferences.defaultListId,
+            defaultTitle = "Shopping List",
+        )
+    }
+
+    val triggerManualSync: () -> Unit = {
+        scope.launch {
+            val res = repository.syncNow(forceFull = true)
+            res.onSuccess { fresh ->
+                if (connectedWatches.isNotEmpty() || bridgeEnabled) {
+                    val visible = repository.getWatchVisibleLists(fresh)
+                    val active = repository.resolveActiveList(visible, null)
+                    val latestPrefs = repository.getWatchPreferences()
+                    dispatcher.sendListsAndActiveItems(
+                        visibleLists = visible,
+                        activeList = active,
+                        showChecked = latestPrefs.showCheckedOnWatch,
+                    )
+                }
+            }
+        }
+    }
+
+    val keepebbleSummary = modules.firstOrNull { it.id == KeepebbleModule.MODULE_ID }
+    val shutterSummary = modules.firstOrNull { it.id == ShutterbeamModule.MODULE_ID }
+
+    when (currentRoute) {
+        CoreRoute.DASHBOARD -> {
+            DashboardScreen(
+                modules = modules,
+                activeSessionCount = activeSessions.size,
+                connectedWatches = connectedWatches,
+                bridgeWatchName = bridgeWatchName,
+                batteryUnrestricted = batteryUnrestricted,
+                updateState = updateState,
+                onOpenModule = { summary ->
+                    when (summary.id) {
+                        KeepebbleModule.MODULE_ID -> currentRoute = CoreRoute.KEEPEBBLE
+                        ShutterbeamModule.MODULE_ID -> currentRoute = CoreRoute.SHUTTERBEAM
+                    }
+                },
+                onOpenWatchConnection = { currentRoute = CoreRoute.WATCH_CONNECTION },
+                onOpenBackgroundSettings = { currentRoute = CoreRoute.BACKGROUND_SETTINGS },
+                onOpenUpdates = { currentRoute = CoreRoute.UPDATES },
+            )
+        }
+
+        CoreRoute.KEEPEBBLE -> {
+            KeepebbleModuleScreen(
+                summary = keepebbleSummary,
+                uiState = uiState,
+                activeChecklist = activeChecklist,
+                canPush = uiState.signedIn && uiState.checklists.isNotEmpty(),
+                statusNote = watchStatusNote,
+                emailInput = emailInput,
+                masterTokenInput = masterTokenInput,
+                showAdvancedToken = showAdvancedToken,
+                newItemText = newItemText,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onToggleModuleEnabled = { enabled -> repository.setKeepebbleModuleEnabled(enabled) },
+                onLaunchWatch = {
+                    scope.launch {
+                        val ok = dispatcher.launchWatchapp()
+                        watchStatusNote = if (ok) "Launched Keepebble on watch" else "Could not reach Pebble app"
+                    }
+                },
+                onPushToWatch = {
+                    scope.launch {
+                        val visible = repository.getWatchVisibleLists(uiState.checklists)
+                        dispatcher.sendListsAndActiveItems(
+                            visibleLists = visible,
+                            activeList = activeChecklist,
+                            showChecked = uiState.preferences.showCheckedOnWatch,
+                        )
+                        watchStatusNote = "Pushed ${visible.size} list(s) to watch"
+                    }
+                },
+                onEmailChange = { emailInput = it },
+                onMasterTokenChange = { masterTokenInput = it },
+                onToggleAdvanced = { showAdvancedToken = !showAdvancedToken },
+                onStartWebSignIn = {
+                    val intent = Intent(context, GoogleSignInActivity::class.java).apply {
+                        putExtra(GoogleSignInActivity.EXTRA_EMAIL, emailInput.trim())
+                    }
+                    webSignInLauncher.launch(intent)
+                },
+                onManualTokenSignIn = {
+                    scope.launch {
+                        val res = repository.signInWithMasterToken(emailInput, masterTokenInput)
+                        if (res.isSuccess) {
+                            masterTokenInput = ""
+                        }
+                    }
+                },
+                onSyncNow = triggerManualSync,
+                onSignOut = { scope.launch { repository.signOut() } },
+                onShowCheckedChange = { repository.setShowCheckedOnWatch(it) },
+                onPlacementChange = { repository.setNewItemPlacement(it) },
+                onSyncIntervalChange = { sec ->
+                    repository.setSyncIntervalSeconds(sec)
+                    scope.launch { dispatcher.sendStatus(PebbleProtocol.STATUS_OK) }
+                },
+                onSetDefaultList = { repository.setDefaultList(it) },
+                onToggleListEnabled = { id, allIds -> repository.toggleListEnabledOnWatch(id, allIds) },
+                onNewItemTextChange = { newItemText = it },
+                onAddItem = {
+                    val target = activeChecklist ?: return@KeepebbleModuleScreen
+                    val text = newItemText.trim()
+                    if (text.isNotEmpty()) {
+                        newItemText = ""
+                        scope.launch { repository.addItemById(target.id, text) }
+                    }
+                },
+                onToggleItem = { itemId, checked ->
+                    val target = activeChecklist ?: return@KeepebbleModuleScreen
+                    scope.launch { repository.toggleItemById(target.id, itemId, checked) }
+                },
+                onKittyChanceBpsChange = { bps ->
+                    repository.setKittyChanceBps(bps)
+                    scope.launch { dispatcher.sendStatus(PebbleProtocol.STATUS_OK) }
+                },
+            )
+        }
+
+        CoreRoute.SHUTTERBEAM -> {
+            ShutterbeamScreen(
+                summary = shutterSummary,
+                state = shutterState,
+                a11yConnected = a11yConnected,
+                projectionRunning = projectionRunning,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onToggleEnabled = { enabled ->
+                    shutterbeamModule.updateSettings { it.copy(enabled = enabled) }
+                },
+                onLaunchWatch = { scope.launch { shutterbeamModule.launchWatchapp() } },
+                onTestShutter = { shutterbeamModule.triggerShutterFromPhone() },
+                onOpenAccessibilitySettings = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                },
+                onCameraPackageChange = { pkg ->
+                    shutterbeamModule.updateSettings { it.copy(cameraPackage = pkg) }
+                },
+                onTestLaunchCamera = { shutterbeamModule.testLaunchCamera() },
+                onToggleAutoDetect = { auto ->
+                    shutterbeamModule.updateSettings { it.copy(autoDetectShutter = auto) }
+                },
+                onCalibrateShutter = {
+                    val a11y = RxShutterAccessibilityService.instance
+                    if (a11y != null) {
+                        shutterbeamModule.testLaunchCamera()
+                        a11y.showCalibrationOverlay { isLandscape, xFrac, yFrac ->
+                            shutterbeamModule.updateSettings {
+                                if (isLandscape) {
+                                    it.copy(landscapeTapXFrac = xFrac, landscapeTapYFrac = yFrac)
+                                } else {
+                                    it.copy(portraitTapXFrac = xFrac, portraitTapYFrac = yFrac)
+                                }
+                            }
+                        }
+                    }
+                },
+                onToggleDemoFeed = { demo ->
+                    shutterbeamModule.updateSettings { it.copy(demoFeedEnabled = demo) }
+                },
+                onPresetChange = { preset ->
+                    shutterbeamModule.updateSettings { it.copy(preset = preset) }
+                },
+                onCropChange = { top, bottom ->
+                    shutterbeamModule.updateSettings {
+                        it.copy(cropTopFrac = top, cropBottomFrac = bottom)
+                    }
+                },
+                onToggleHighFps = {
+                    if (projectionRunning) {
+                        ShutterbeamMediaProjectionService.stop(context)
+                    } else {
+                        val mpm = context.getSystemService(MediaProjectionManager::class.java)
+                        if (mpm != null) {
+                            projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                        }
+                    }
+                },
+            )
+        }
+
+        CoreRoute.WATCH_CONNECTION -> {
+            WatchConnectionScreen(
+                watches = connectedWatches,
+                modules = modules,
+                bridgeEnabled = bridgeEnabled,
+                bridgeUrl = bridgeUrlInput,
+                bridgeWatchName = bridgeWatchName,
+                bridgeError = bridgeError,
+                bleThrottleBps = bleThrottleBps,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onBridgeUrlChange = {
+                    bridgeUrlInput = it
+                    bridgeClient.setBridgeUrl(it)
+                },
+                onToggleBridge = { enabled ->
+                    bridgeClient.setEnabled(enabled, bridgeUrlInput)
+                },
+                onBleThrottleChange = { bps ->
+                    shutterbeamModule.updateSettings { it.copy(bleThrottleBytesPerSec = bps) }
+                    bridgeClient.setBleThrottleBytesPerSec(bps)
+                },
+            )
+        }
+
+        CoreRoute.BACKGROUND_SETTINGS -> {
+            BackgroundSettingsScreen(
+                batteryUnrestricted = batteryUnrestricted,
+                keepAliveEnabled = uiState.preferences.keepAliveServiceEnabled,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onToggleKeepAlive = { enabled ->
+                    repository.setKeepAliveServiceEnabled(enabled)
+                    if (enabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        KeepSyncForegroundService.startAlwaysOn(context)
+                    } else {
+                        KeepSyncForegroundService.stop(context)
+                    }
+                },
+                onRequestBatteryExemption = {
+                    BackgroundReliabilityHelper.requestIgnoreBatteryOptimizations(context)
+                },
+                onOpenAppSettings = { BackgroundReliabilityHelper.openAppDetails(context) },
+            )
+        }
+
+        CoreRoute.UPDATES -> {
+            SoftwareUpdatesScreen(
+                state = updateState,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onCheckNow = {
+                    scope.launch { updateManager.checkForUpdates(silent = false) }
+                },
+                onToggleAutoCheck = { enabled -> updateManager.setAutoCheckEnabled(enabled) },
+                onInstallCoreUpdate = {
+                    scope.launch { updateManager.downloadAndInstallCoreUpdate(context) }
+                },
+                onOpenUnknownSourcesSettings = { updateManager.openUnknownSourcesSettings(context) },
+                onInstallWatchapp = { watchapp ->
+                    scope.launch { updateManager.downloadAndInstallWatchapp(context, watchapp) }
+                },
+                onMarkWatchappInstalled = { watchapp ->
+                    updateManager.markWatchappInstalled(watchapp)
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RxCoreTopBar(
+    title: String,
+    subtitle: String? = null,
+    showBack: Boolean = false,
+    onBack: () -> Unit = {},
+    leadingLogo: Boolean = false,
+    actions: @Composable () -> Unit = {},
+) {
+    Column {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = RxCharcoal,
+                titleContentColor = RxTextPrimary,
+                navigationIconContentColor = RxTextPrimary,
+                actionIconContentColor = RxTextPrimary,
+            ),
+            navigationIcon = {
+                if (showBack) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (leadingLogo) {
+                        Image(
+                            painter = painterResource(R.drawable.rx_logo),
+                            contentDescription = "RxDev Logo",
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column {
+                        Text(
+                            text = title,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RxTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            },
+            actions = { actions() },
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(RxRed),
+        )
+    }
+}
+
+@Composable
+private fun RxCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = RxCharcoal,
+    borderColor: Color = RxBorder,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun StatusPill(
+    label: String,
+    textColor: Color,
+    containerColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = RxRedBright,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun DashboardScreen(
+    modules: List<PebbleModuleSummary>,
+    activeSessionCount: Int,
+    connectedWatches: List<ConnectedWatch>,
+    bridgeWatchName: String?,
+    batteryUnrestricted: Boolean,
+    updateState: UpdateUiState,
+    onOpenModule: (PebbleModuleSummary) -> Unit,
+    onOpenWatchConnection: () -> Unit,
+    onOpenBackgroundSettings: () -> Unit,
+    onOpenUpdates: () -> Unit,
+) {
+    val liveModulesCount = modules.count { !it.isPlaceholder && it.isEnabled }
+    val watchSummary = when {
+        bridgeWatchName != null -> bridgeWatchName
+        connectedWatches.isNotEmpty() -> connectedWatches.joinToString { "${it.name} (${it.platform})" }
+        else -> "No Pebble connected"
+    }
+    val watchOnline = bridgeWatchName != null || connectedWatches.isNotEmpty()
+
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "RxDev Pebble Core",
+                subtitle = "Multi-App Companion Hub",
+                leadingLogo = true,
+                actions = {
+                    Box(modifier = Modifier.padding(end = 12.dp)) {
+                        StatusPill(
+                            label = if (watchOnline) "Watch Ready" else "Offline",
+                            textColor = if (watchOnline) RxActiveGreen else RxTextSecondary,
+                            containerColor = if (watchOnline) RxActiveGreenBg else RxCharcoalElevated,
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            // Core status overview card
+            item {
+                RxCard(borderColor = RxRedDeep) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(RxRedContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Watch,
+                                contentDescription = null,
+                                tint = RxRedBright,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = watchSummary,
+                                fontWeight = FontWeight.Bold,
+                                color = RxTextPrimary,
+                            )
+                            Text(
+                                text = buildString {
+                                    append("$liveModulesCount active module(s)")
+                                    if (activeSessionCount > 0) {
+                                        append(" · $activeSessionCount open on watch")
+                                    } else {
+                                        append(" · Concurrent UUID routing ready")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("PEBBLE APPS") }
+
+            items(modules, key = { it.id }) { summary ->
+                ModuleMenuCard(
+                    summary = summary,
+                    onClick = { if (!summary.isPlaceholder) onOpenModule(summary) },
+                )
+            }
+
+            item { SectionHeader("CORE SYSTEM") }
+
+            item {
+                SystemMenuCard(
+                    icon = Icons.Default.Watch,
+                    title = "Watch & Dev Bridge",
+                    subtitle = watchSummary,
+                    badgeLabel = if (watchOnline) "Connected" else "Setup",
+                    badgeTextColor = if (watchOnline) RxActiveGreen else RxTextSecondary,
+                    badgeBgColor = if (watchOnline) RxActiveGreenBg else RxCharcoalElevated,
+                    onClick = onOpenWatchConnection,
+                )
+            }
+
+            item {
+                SystemMenuCard(
+                    icon = Icons.Default.Settings,
+                    title = "Background Sync & Battery",
+                    subtitle = "Hourly sync + OS background reliability",
+                    badgeLabel = if (batteryUnrestricted) "Ready" else "Restricted",
+                    badgeTextColor = if (batteryUnrestricted) RxActiveGreen else RxErrorRed,
+                    badgeBgColor = if (batteryUnrestricted) RxActiveGreenBg else RxRedContainer,
+                    onClick = onOpenBackgroundSettings,
+                )
+            }
+
+            item {
+                val updatesCount = updateState.totalAvailableUpdates
+                val badgeLabel = when {
+                    updateState.checking -> "Checking..."
+                    updatesCount > 0 -> "$updatesCount Update(s)"
+                    updateState.manifest != null -> "Up to date"
+                    else -> "v${updateState.installedCoreVersionName}"
+                }
+                val (badgeTextColor, badgeBgColor) = when {
+                    updatesCount > 0 -> RxErrorRed to RxRedContainer
+                    updateState.manifest != null && !updateState.checking -> RxActiveGreen to RxActiveGreenBg
+                    else -> RxTextSecondary to RxCharcoalElevated
+                }
+                SystemMenuCard(
+                    icon = Icons.Default.SystemUpdate,
+                    title = "Software Updates",
+                    subtitle = "GitHub auto-updater (Core + Pebble apps)",
+                    badgeLabel = badgeLabel,
+                    badgeTextColor = badgeTextColor,
+                    badgeBgColor = badgeBgColor,
+                    onClick = onOpenUpdates,
+                )
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ModuleMenuCard(
+    summary: PebbleModuleSummary,
+    onClick: () -> Unit,
+) {
+    val (pillTextColor, pillBgColor) = when (summary.status) {
+        ModuleStatus.ACTIVE -> RxActiveGreen to RxActiveGreenBg
+        ModuleStatus.SYNCING -> RxAmber to RxAmberBg
+        ModuleStatus.SETUP_REQUIRED -> RxRedBright to RxRedContainer
+        ModuleStatus.PAUSED -> RxTextSecondary to RxCharcoalElevated
+        ModuleStatus.COMING_SOON -> RxTextSecondary to RxCharcoalElevated
+    }
+
+    val container = if (summary.isPlaceholder) RxBgDark else RxCharcoal
+    val cardModifier = if (summary.isPlaceholder) {
+        Modifier
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
+
+    RxCard(
+        containerColor = container,
+        borderColor = if (summary.status == ModuleStatus.ACTIVE) RxRedDeep else RxBorder,
+    ) {
+        Row(
+            modifier = cardModifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (summary.isPlaceholder) RxCharcoal else RxRedContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = when (summary.id) {
+                        KeepebbleModule.MODULE_ID -> Icons.Default.Lightbulb
+                        ShutterbeamModule.MODULE_ID -> Icons.Default.CameraAlt
+                        else -> Icons.Default.Extension
+                    },
+                    contentDescription = null,
+                    tint = if (summary.isPlaceholder) RxTextSecondary else RxRedBright,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${summary.name}: ${summary.statusLabel}",
+                    fontWeight = FontWeight.Bold,
+                    color = if (summary.isPlaceholder) RxTextSecondary else RxTextPrimary,
+                )
+                Text(
+                    text = summary.detailMetric ?: summary.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RxTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(
+                label = summary.statusLabel,
+                textColor = pillTextColor,
+                containerColor = pillBgColor,
+            )
+            if (!summary.isPlaceholder) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Open ${summary.name}",
+                    tint = RxTextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemMenuCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badgeLabel: String,
+    badgeTextColor: Color,
+    badgeBgColor: Color,
+    onClick: () -> Unit,
+) {
+    RxCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(RxCharcoalElevated),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(imageVector = icon, contentDescription = null, tint = RxRedBright)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, fontWeight = FontWeight.SemiBold, color = RxTextPrimary)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RxTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(label = badgeLabel, textColor = badgeTextColor, containerColor = badgeBgColor)
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = title,
+                tint = RxTextSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeepebbleModuleScreen(
+    summary: PebbleModuleSummary?,
+    uiState: KeepUiState,
+    activeChecklist: KeepChecklist?,
+    canPush: Boolean,
+    statusNote: String?,
+    emailInput: String,
+    masterTokenInput: String,
+    showAdvancedToken: Boolean,
+    newItemText: String,
+    onBack: () -> Unit,
+    onToggleModuleEnabled: (Boolean) -> Unit,
+    onLaunchWatch: () -> Unit,
+    onPushToWatch: () -> Unit,
+    onEmailChange: (String) -> Unit,
+    onMasterTokenChange: (String) -> Unit,
+    onToggleAdvanced: () -> Unit,
+    onStartWebSignIn: () -> Unit,
+    onManualTokenSignIn: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    onShowCheckedChange: (Boolean) -> Unit,
+    onPlacementChange: (NewItemPlacement) -> Unit,
+    onSyncIntervalChange: (Int) -> Unit,
+    onSetDefaultList: (String) -> Unit,
+    onToggleListEnabled: (String, List<String>) -> Unit,
+    onNewItemTextChange: (String) -> Unit,
+    onAddItem: () -> Unit,
+    onToggleItem: (String, Boolean) -> Unit,
+    onKittyChanceBpsChange: (Int) -> Unit,
+) {
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Keepebble",
+                subtitle = summary?.let { "Status: ${it.statusLabel}" },
+                showBack = true,
+                onBack = onBack,
+                actions = {
+                    if (uiState.signedIn) {
+                        IconButton(onClick = onSyncNow, enabled = !uiState.syncing) {
+                            if (uiState.syncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = RxRedBright,
+                                )
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Sync Keep")
+                            }
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                ModuleActionsCard(
+                    moduleEnabled = uiState.preferences.keepebbleModuleEnabled,
+                    canPush = canPush,
+                    statusNote = statusNote,
+                    onToggleModuleEnabled = onToggleModuleEnabled,
+                    onLaunchWatch = onLaunchWatch,
+                    onPushToWatch = onPushToWatch,
+                )
+            }
+
+            item {
+                AccountCard(
+                    uiState = uiState,
+                    emailInput = emailInput,
+                    onEmailChange = onEmailChange,
+                    masterTokenInput = masterTokenInput,
+                    onMasterTokenChange = onMasterTokenChange,
+                    showAdvancedToken = showAdvancedToken,
+                    onToggleAdvanced = onToggleAdvanced,
+                    onStartWebSignIn = onStartWebSignIn,
+                    onManualTokenSignIn = onManualTokenSignIn,
+                    onSyncNow = onSyncNow,
+                    onSignOut = onSignOut,
+                )
+            }
+
+            if (uiState.signedIn) {
+                item {
+                    WatchSettingsCard(
+                        showChecked = uiState.preferences.showCheckedOnWatch,
+                        placement = uiState.preferences.newItemPlacement,
+                        syncIntervalSeconds = uiState.preferences.syncIntervalSeconds,
+                        onShowCheckedChange = onShowCheckedChange,
+                        onPlacementChange = onPlacementChange,
+                        onSyncIntervalChange = onSyncIntervalChange,
+                    )
+                }
+
+                item {
+                    Text(
+                        text = "Your Google Keep Lists",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = RxTextPrimary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        text = "Tap the star for your instant-launch default list. Checked lists appear on your watch.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RxTextSecondary,
+                    )
+                }
+
+                if (uiState.checklists.isEmpty()) {
+                    item {
+                        RxCard {
+                            Text(
+                                text = if (uiState.syncing) "Syncing your Google Keep lists..." else "No checklists found in Google Keep.",
+                                color = RxTextSecondary,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    items(uiState.checklists, key = { it.id }) { checklist ->
+                        val allIds = uiState.checklists.map { it.id }
+                        val enabledOnWatch = uiState.preferences.enabledListIds.isEmpty() ||
+                            checklist.id in uiState.preferences.enabledListIds
+                        val isDefault = activeChecklist?.id == checklist.id
+
+                        ChecklistRowCard(
+                            checklist = checklist,
+                            isDefault = isDefault,
+                            enabledOnWatch = enabledOnWatch,
+                            onSetDefault = { onSetDefaultList(checklist.id) },
+                            onToggleEnabled = { onToggleListEnabled(checklist.id, allIds) },
+                        )
+                    }
+                }
+
+                if (activeChecklist != null) {
+                    item {
+                        ActiveListPreviewCard(
+                            checklist = activeChecklist,
+                            newItemText = newItemText,
+                            onNewItemTextChange = onNewItemTextChange,
+                            onAddItem = onAddItem,
+                            onToggleItem = onToggleItem,
+                        )
+                    }
+                }
+            }
+
+            item {
+                KittyIntrusionCard(
+                    kittyChanceBps = uiState.preferences.kittyChanceBps,
+                    onKittyChanceBpsChange = onKittyChanceBpsChange,
+                )
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ShutterbeamScreen(
+    summary: PebbleModuleSummary?,
+    state: ShutterbeamUiState,
+    a11yConnected: Boolean,
+    projectionRunning: Boolean,
+    onBack: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onLaunchWatch: () -> Unit,
+    onTestShutter: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onCameraPackageChange: (String) -> Unit,
+    onTestLaunchCamera: () -> Unit,
+    onToggleAutoDetect: (Boolean) -> Unit,
+    onCalibrateShutter: () -> Unit,
+    onToggleDemoFeed: (Boolean) -> Unit,
+    onPresetChange: (Int) -> Unit,
+    onCropChange: (Float, Float) -> Unit,
+    onToggleHighFps: () -> Unit,
+) {
+    val settings = state.settings
+    var cameraPkgInput by remember(settings.cameraPackage) { mutableStateOf(settings.cameraPackage) }
+    val presets = remember {
+        listOf(
+            ShutterbeamProtocol.PRESET_TURBO_GRAY.toInt() to "Turbo",
+            ShutterbeamProtocol.PRESET_SMOOTH_COLOR.toInt() to "Smooth",
+            ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP.toInt() to "Adaptive",
+            ShutterbeamProtocol.PRESET_MAX_DETAIL.toInt() to "Max",
+        )
+    }
+
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Shutterbeam",
+                subtitle = summary?.let { "Status: ${it.statusLabel}" },
+                showBack = true,
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Shutterbeam Watch Link", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                Text(
+                                    text = "${state.captureSourceLabel} · ${"%.1f".format(state.fps)} FPS · ${state.shutterCount} snaps",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.enabled,
+                                onCheckedChange = onToggleEnabled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        if (!state.lastStatusNote.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(state.lastStatusNote, style = MaterialTheme.typography.bodySmall, color = RxAmber)
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onLaunchWatch,
+                                enabled = settings.enabled,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                            ) {
+                                Text("Open on Watch")
+                            }
+                            OutlinedButton(
+                                onClick = onTestShutter,
+                                enabled = settings.enabled,
+                                border = BorderStroke(1.dp, RxBorder),
+                            ) {
+                                Text("Test Shutter")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Seamless Capture & Shutter Service", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                Text(
+                                    text = if (a11yConnected) {
+                                        "Zero-prompt Accessibility capture + shutter ready"
+                                    } else {
+                                        "Enable Accessibility so launching on Pebble works automatically"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (a11yConnected) RxActiveGreen else RxAmber,
+                                )
+                            }
+                            StatusPill(
+                                label = if (a11yConnected) "Enabled" else "Off",
+                                textColor = if (a11yConnected) RxActiveGreen else RxErrorRed,
+                                containerColor = if (a11yConnected) RxActiveGreenBg else RxRedContainer,
+                            )
+                        }
+
+                        if (!a11yConnected) {
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = onOpenAccessibilitySettings,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Enable RxDev Shutterbeam Accessibility")
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Demo Camera Feed (Animated Person)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                Text(
+                                    "Synthetic moving scene for testing on Android Emulator",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.demoFeedEnabled,
+                                onCheckedChange = onToggleDemoFeed,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        OutlinedTextField(
+                            value = cameraPkgInput,
+                            onValueChange = {
+                                cameraPkgInput = it
+                                onCameraPackageChange(it)
+                            },
+                            label = { Text("Stock Camera Package (Xiaomi: com.android.camera)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onTestLaunchCamera,
+                                border = BorderStroke(1.dp, RxBorder),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Test Camera")
+                            }
+                            Button(
+                                onClick = onCalibrateShutter,
+                                enabled = a11yConnected,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Calibrate Tap")
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-detect shutter button", color = RxTextPrimary)
+                                Text(
+                                    "Falls back to tap (${(settings.portraitTapXFrac * 100).roundToInt()}%, ${(settings.portraitTapYFrac * 100).roundToInt()}%)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoDetectShutter,
+                                onCheckedChange = onToggleAutoDetect,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+                        OutlinedButton(
+                            onClick = onToggleHighFps,
+                            border = BorderStroke(1.dp, if (projectionRunning) RxActiveGreen else RxBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (projectionRunning) "Stop High-FPS Stream (MediaProjection)" else "Optional: Boost to High-FPS (MediaProjection)")
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Stream Quality & Framing", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                        Spacer(Modifier.height(8.dp))
+                        presets.chunked(2).forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowPresets.forEach { (id, label) ->
+                                    FilterChip(
+                                        selected = settings.preset == id,
+                                        onClick = { onPresetChange(id) },
+                                        label = { Text(label, maxLines = 1) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = RxRed,
+                                            selectedLabelColor = Color.White,
+                                            containerColor = RxCharcoalElevated,
+                                            labelColor = RxTextSecondary,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Top Bar Crop: ${(settings.cropTopFrac * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        Slider(
+                            value = settings.cropTopFrac,
+                            onValueChange = { top -> onCropChange(top.coerceAtMost(settings.cropBottomFrac - 0.3f), settings.cropBottomFrac) },
+                            valueRange = 0f..0.40f,
+                            colors = SliderDefaults.colors(thumbColor = RxRedBright, activeTrackColor = RxRed),
+                        )
+                        Text(
+                            "Bottom UI Crop: ${(settings.cropBottomFrac * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        Slider(
+                            value = settings.cropBottomFrac,
+                            onValueChange = { bot -> onCropChange(settings.cropTopFrac, bot.coerceAtLeast(settings.cropTopFrac + 0.3f)) },
+                            valueRange = 0.55f..1.0f,
+                            colors = SliderDefaults.colors(thumbColor = RxRedBright, activeTrackColor = RxRed),
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun WatchConnectionScreen(
+    watches: List<ConnectedWatch>,
+    modules: List<PebbleModuleSummary>,
+    bridgeEnabled: Boolean,
+    bridgeUrl: String,
+    bridgeWatchName: String?,
+    bridgeError: String?,
+    bleThrottleBps: Int,
+    onBack: () -> Unit,
+    onBridgeUrlChange: (String) -> Unit,
+    onToggleBridge: (Boolean) -> Unit,
+    onBleThrottleChange: (Int) -> Unit,
+) {
+    val bleOptions = remember {
+        listOf(
+            4096 to "4 KB/s",
+            8192 to "8 KB/s",
+            12288 to "12 KB/s",
+            0 to "Max",
+        )
+    }
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Watch & Dev Bridge",
+                subtitle = "RxDev Pebble Core Hardware Link",
+                showBack = true,
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Watch, contentDescription = null, tint = RxRedBright)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Connected Pebble Watch", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                val subtitle = when {
+                                    bridgeWatchName != null -> bridgeWatchName
+                                    bridgeEnabled -> bridgeError ?: "Connecting to emulator bridge..."
+                                    watches.isEmpty() -> "No watch connected via Pebble app"
+                                    else -> watches.joinToString { "${it.name} (${it.platform})" }
+                                }
+                                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = RxTextSecondary)
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pebble Emulator Bridge (Dev)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                Text(
+                                    "Connect directly to Docker emery emulator",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = bridgeEnabled,
+                                onCheckedChange = onToggleBridge,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+                        if (bridgeEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = bridgeUrl,
+                                onValueChange = onBridgeUrlChange,
+                                label = { Text("Bridge URL") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "Simulated BLE Bitrate Cap (matches phone ↔ watch speed)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxTextSecondary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                bleOptions.forEach { (bps, label) ->
+                                    FilterChip(
+                                        selected = bleThrottleBps == bps,
+                                        onClick = { onBleThrottleChange(bps) },
+                                        label = { Text(label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = RxRed,
+                                            selectedLabelColor = Color.White,
+                                            containerColor = RxCharcoalElevated,
+                                            labelColor = RxTextSecondary,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Registered Watchapp Routes", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                        Text(
+                            "Concurrent AppMessage & lifecycle endpoints active in PebbleCoreRouter",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        modules.filter { it.watchappUuid != null }.forEach { mod ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(mod.name, fontWeight = FontWeight.SemiBold, color = RxTextPrimary)
+                                    Text(
+                                        mod.watchappUuid.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RxTextSecondary,
+                                    )
+                                }
+                                StatusPill(
+                                    label = mod.statusLabel,
+                                    textColor = if (mod.isEnabled) RxActiveGreen else RxTextSecondary,
+                                    containerColor = if (mod.isEnabled) RxActiveGreenBg else RxCharcoalElevated,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundSettingsScreen(
+    batteryUnrestricted: Boolean,
+    keepAliveEnabled: Boolean,
+    onBack: () -> Unit,
+    onToggleKeepAlive: (Boolean) -> Unit,
+    onRequestBatteryExemption: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Background Sync & Battery",
+                subtitle = "Core Reliability Settings",
+                showBack = true,
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Settings, contentDescription = null, tint = RxRedBright)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Android Battery Status", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                Text(
+                                    text = if (batteryUnrestricted) {
+                                        "Battery optimization disabled (Ready)"
+                                    } else {
+                                        "Battery restricted — Android may delay watch wakeups"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (batteryUnrestricted) RxActiveGreen else RxErrorRed,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Refreshes enabled modules roughly once an hour in the background (battery-friendly) and streams live while open on your watch.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Keep Core Service Ready", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                Text(
+                                    "Optional silent notification if Android blocks watch wakeups",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = keepAliveEnabled,
+                                onCheckedChange = onToggleKeepAlive,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!batteryUnrestricted) {
+                                Button(
+                                    onClick = onRequestBatteryExemption,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RxRed,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Disable Battery Optimization")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppSettings,
+                                border = BorderStroke(1.dp, RxBorder),
+                                modifier = if (batteryUnrestricted) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                            ) {
+                                Text("App Battery Settings")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ModuleActionsCard(
+    moduleEnabled: Boolean,
+    canPush: Boolean,
+    statusNote: String?,
+    onToggleModuleEnabled: (Boolean) -> Unit,
+    onLaunchWatch: () -> Unit,
+    onPushToWatch: () -> Unit,
+) {
+    RxCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Keepebble Watch Sync", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                    Text(
+                        if (moduleEnabled) "Active module in RxDev Pebble Core" else "Watch routing paused",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RxTextSecondary,
+                    )
+                }
+                Switch(
+                    checked = moduleEnabled,
+                    onCheckedChange = onToggleModuleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = RxRed,
+                    ),
+                )
+            }
+
+            if (!statusNote.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = statusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RxAmber,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onLaunchWatch,
+                    enabled = moduleEnabled,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RxRed,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Open on Watch")
+                }
+                OutlinedButton(
+                    onClick = onPushToWatch,
+                    enabled = moduleEnabled && canPush,
+                    border = BorderStroke(1.dp, RxBorder),
+                ) {
+                    Text("Push Lists")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountCard(
+    uiState: KeepUiState,
+    emailInput: String,
+    onEmailChange: (String) -> Unit,
+    masterTokenInput: String,
+    onMasterTokenChange: (String) -> Unit,
+    showAdvancedToken: Boolean,
+    onToggleAdvanced: () -> Unit,
+    onStartWebSignIn: () -> Unit,
+    onManualTokenSignIn: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    RxCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Google Keep Account", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+            Spacer(Modifier.height(6.dp))
+
+            if (uiState.signedIn) {
+                Text(uiState.email ?: "Signed in", style = MaterialTheme.typography.bodyMedium, color = RxTextPrimary)
+                if (uiState.preferences.lastSyncEpochMs > 0L) {
+                    val formatted = remember(uiState.preferences.lastSyncEpochMs) {
+                        DateFormat.getTimeInstance(DateFormat.MEDIUM)
+                            .format(Date(uiState.preferences.lastSyncEpochMs))
+                    }
+                    Text(
+                        "Last synced at $formatted",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RxTextSecondary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !uiState.syncing,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RxRed,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text(if (uiState.syncing) "Syncing..." else "Sync Now")
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        border = BorderStroke(1.dp, RxBorder),
+                    ) {
+                        Text("Sign Out")
+                    }
+                }
+            } else {
+                Text(
+                    "Connect directly to Google Keep from your phone (no external server). Enter your Google email, then sign in.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RxTextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = onEmailChange,
+                    label = { Text("Google email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onStartWebSignIn,
+                    enabled = emailInput.contains("@") && !uiState.syncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RxRed,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Sign in with Google", fontWeight = FontWeight.Bold)
+                }
+
+                TextButton(onClick = onToggleAdvanced) {
+                    Text(if (showAdvancedToken) "Hide manual Master Token" else "Advanced: Paste Master Token (aas_et/...)")
+                }
+
+                if (showAdvancedToken) {
+                    OutlinedTextField(
+                        value = masterTokenInput,
+                        onValueChange = onMasterTokenChange,
+                        label = { Text("Master Token (aas_et/...)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onManualTokenSignIn,
+                        enabled = emailInput.contains("@") && masterTokenInput.isNotBlank() && !uiState.syncing,
+                        border = BorderStroke(1.dp, RxBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Connect with Master Token")
+                    }
+                }
+            }
+
+            if (!uiState.lastError.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = uiState.lastError,
+                    color = RxErrorRed,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchSettingsCard(
+    showChecked: Boolean,
+    placement: NewItemPlacement,
+    syncIntervalSeconds: Int,
+    onShowCheckedChange: (Boolean) -> Unit,
+    onPlacementChange: (NewItemPlacement) -> Unit,
+    onSyncIntervalChange: (Int) -> Unit,
+) {
+    val syncOptions = remember {
+        listOf(
+            15 to "15s",
+            30 to "30s",
+            60 to "60s",
+            0 to "Off",
+        )
+    }
+
+    RxCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Watch Behavior", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show checked items", color = RxTextPrimary)
+                    Text(
+                        "Display completed items in a Checked section on watch",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RxTextSecondary,
+                    )
+                }
+                Switch(
+                    checked = showChecked,
+                    onCheckedChange = onShowCheckedChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = RxRed,
+                    ),
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = RxBorder)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Voice-added items go to top", color = RxTextPrimary)
+                    Text(
+                        if (placement == NewItemPlacement.TOP) "New items appear first" else "New items append at bottom",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RxTextSecondary,
+                    )
+                }
+                Switch(
+                    checked = placement == NewItemPlacement.TOP,
+                    onCheckedChange = { top ->
+                        onPlacementChange(if (top) NewItemPlacement.TOP else NewItemPlacement.BOTTOM)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = RxRed,
+                    ),
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = RxBorder)
+            Text("Watch sync frequency", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+            Text(
+                "Only runs while Keepebble is open on your watch",
+                style = MaterialTheme.typography.bodySmall,
+                color = RxTextSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                syncOptions.forEach { (sec, label) ->
+                    FilterChip(
+                        selected = syncIntervalSeconds == sec,
+                        onClick = { onSyncIntervalChange(sec) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RxRed,
+                            selectedLabelColor = Color.White,
+                            containerColor = RxCharcoalElevated,
+                            labelColor = RxTextSecondary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChecklistRowCard(
+    checklist: KeepChecklist,
+    isDefault: Boolean,
+    enabledOnWatch: Boolean,
+    onSetDefault: () -> Unit,
+    onToggleEnabled: () -> Unit,
+) {
+    RxCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = enabledOnWatch,
+                onCheckedChange = { onToggleEnabled() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = RxRed,
+                    checkmarkColor = Color.White,
+                ),
+            )
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(keepColorToCompose(checklist.color)),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(checklist.displayTitle, fontWeight = FontWeight.SemiBold, color = RxTextPrimary)
+                Text(
+                    "${checklist.uncheckedItems.size} remaining · ${checklist.checkedItems.size} checked",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RxTextSecondary,
+                )
+            }
+            IconButton(onClick = onSetDefault) {
+                Icon(
+                    imageVector = if (isDefault) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = "Set default watch list",
+                    tint = if (isDefault) RxAmber else RxTextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveListPreviewCard(
+    checklist: KeepChecklist,
+    newItemText: String,
+    onNewItemTextChange: (String) -> Unit,
+    onAddItem: () -> Unit,
+    onToggleItem: (String, Boolean) -> Unit,
+) {
+    RxCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(keepColorToCompose(checklist.color)),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Preview: ${checklist.displayTitle}",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RxTextPrimary,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newItemText,
+                    onValueChange = onNewItemTextChange,
+                    label = { Text("Quick add item") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                IconButton(onClick = onAddItem) {
+                    Icon(Icons.Default.Add, contentDescription = "Add item", tint = RxRedBright)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            val ordered = checklist.orderedForWatch(includeChecked = true)
+            if (ordered.isEmpty()) {
+                Text("List is empty.", style = MaterialTheme.typography.bodySmall, color = RxTextSecondary)
+            } else {
+                ordered.take(20).forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleItem(item.id, !item.checked) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (item.checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = if (item.checked) RxActiveGreen else RxTextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = item.text,
+                            textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
+                            color = if (item.checked) RxTextSecondary else RxTextPrimary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KittyIntrusionCard(
+    kittyChanceBps: Int,
+    onKittyChanceBpsChange: (Int) -> Unit,
+) {
+    fun formatPercent(bps: Int): String = when {
+        bps <= 0 -> "0"
+        bps % 100 == 0 -> (bps / 100).toString()
+        bps % 10 == 0 -> String.format(Locale.US, "%.1f", bps / 100.0)
+        else -> String.format(Locale.US, "%.2f", bps / 100.0)
+    }
+
+    var textValue by remember { mutableStateOf(formatPercent(kittyChanceBps)) }
+
+    val subtitle = if (kittyChanceBps <= 0) {
+        "Off (0%)"
+    } else {
+        "${formatPercent(kittyChanceBps)}% chance when marking items off"
+    }
+
+    RxCard {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Kitty Intrusion", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = RxTextSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = textValue,
+                onValueChange = { raw ->
+                    val filtered = buildString {
+                        var seenDot = false
+                        for (ch in raw) {
+                            if (ch.isDigit()) {
+                                append(ch)
+                            } else if (ch == '.' && !seenDot) {
+                                seenDot = true
+                                append(ch)
+                            }
+                        }
+                    }
+                    textValue = filtered
+                    val pct = filtered.toDoubleOrNull()
+                    if (pct != null) {
+                        val clamped = pct.coerceIn(0.0, 100.0)
+                        if (pct > 100.0) {
+                            textValue = "100"
+                        }
+                        val newBps = (clamped * 100.0).roundToInt().coerceIn(0, 10000)
+                        if (newBps != kittyChanceBps) {
+                            onKittyChanceBpsChange(newBps)
+                        }
+                    } else if (filtered.isEmpty()) {
+                        if (kittyChanceBps != 0) {
+                            onKittyChanceBpsChange(0)
+                        }
+                    }
+                },
+                label = { Text("Chance (0 – 100%)") },
+                suffix = { Text("%") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private fun keepColorToCompose(color: KeepColor): Color = when (color) {
+    KeepColor.RED -> Color(0xFFE57B73)
+    KeepColor.ORANGE -> Color(0xFFEDAA1C)
+    KeepColor.YELLOW -> Color(0xFFF2DF52)
+    KeepColor.GREEN -> Color(0xFFB2E673)
+    KeepColor.TEAL -> Color(0xFF85E8D4)
+    KeepColor.BLUE -> Color(0xFFA6DCF0)
+    KeepColor.CERULEAN -> Color(0xFF93B8F2)
+    KeepColor.PURPLE -> Color(0xFFC698F2)
+    KeepColor.PINK -> Color(0xFFF2B3D6)
+    KeepColor.BROWN -> Color(0xFFD6B591)
+    KeepColor.GRAY -> Color(0xFFD3D7DC)
+    KeepColor.DEFAULT -> RxAmber
+}
+
+@Composable
+private fun SoftwareUpdatesScreen(
+    state: UpdateUiState,
+    onBack: () -> Unit,
+    onCheckNow: () -> Unit,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onInstallCoreUpdate: () -> Unit,
+    onOpenUnknownSourcesSettings: () -> Unit,
+    onInstallWatchapp: (WatchappReleaseArtifact) -> Unit,
+    onMarkWatchappInstalled: (WatchappReleaseArtifact) -> Unit,
+) {
+    val activeDownload = state.downloadProgress
+    val busy = state.checking || activeDownload != null
+
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Software Updates",
+                subtitle = "GitHub · ${state.repo} (${state.branch})",
+                showBack = true,
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = onCheckNow, enabled = !busy) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Check for updates")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                RxCard(borderColor = RxRedDeep) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "GitHub Release Feed",
+                                    fontWeight = FontWeight.Bold,
+                                    color = RxTextPrimary,
+                                )
+                                Text(
+                                    text = state.lastCheckedMs?.let {
+                                        "Last checked: ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}"
+                                    } ?: "Not checked yet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            StatusPill(
+                                label = when {
+                                    state.checking -> "Checking"
+                                    state.totalAvailableUpdates > 0 -> "${state.totalAvailableUpdates} Available"
+                                    state.manifest != null -> "Up to Date"
+                                    else -> "Ready"
+                                },
+                                textColor = when {
+                                    state.totalAvailableUpdates > 0 -> RxErrorRed
+                                    state.manifest != null && !state.checking -> RxActiveGreen
+                                    else -> RxTextSecondary
+                                },
+                                containerColor = when {
+                                    state.totalAvailableUpdates > 0 -> RxRedContainer
+                                    state.manifest != null && !state.checking -> RxActiveGreenBg
+                                    else -> RxCharcoalElevated
+                                },
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Button(
+                            onClick = onCheckNow,
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (state.checking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Checking GitHub...")
+                            } else {
+                                Text("Check Now")
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-check for updates", color = RxTextPrimary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Checks on launch (6h cooldown) + 12h background check",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = state.autoCheckEnabled,
+                                onCheckedChange = onToggleAutoCheck,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        if (activeDownload != null) {
+                            Spacer(Modifier.height(12.dp))
+                            DownloadProgressBanner(activeDownload)
+                        }
+                        if (!state.statusMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = state.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxAmber,
+                            )
+                        }
+                        if (!state.lastError.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = state.lastError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxErrorRed,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("ANDROID COMPANION (.APK)") }
+
+            item {
+                val remoteCore = state.manifest?.core
+                RxCard(borderColor = if (state.coreUpdateAvailable) RxRed else RxBorder) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("RxDev Pebble Core", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                Text(
+                                    text = buildString {
+                                        append("Installed: v${state.installedCoreVersionName} (${state.installedCoreVersionCode})")
+                                        if (remoteCore != null) {
+                                            append(" · GitHub: v${remoteCore.versionName} (${remoteCore.versionCode})")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            StatusPill(
+                                label = when {
+                                    state.coreUpdateAvailable -> "Update Available"
+                                    remoteCore != null -> "Current"
+                                    else -> "v${state.installedCoreVersionName}"
+                                },
+                                textColor = when {
+                                    state.coreUpdateAvailable -> RxErrorRed
+                                    remoteCore != null -> RxActiveGreen
+                                    else -> RxTextSecondary
+                                },
+                                containerColor = when {
+                                    state.coreUpdateAvailable -> RxRedContainer
+                                    remoteCore != null -> RxActiveGreenBg
+                                    else -> RxCharcoalElevated
+                                },
+                            )
+                        }
+
+                        if (remoteCore != null) {
+                            if (remoteCore.notes.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = remoteCore.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextPrimary,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = RxActiveGreen,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "SHA-256: ${remoteCore.sha256.take(12)}… · ${formatByteSize(remoteCore.sizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+                            if (state.needsUnknownSourcesPermission) {
+                                OutlinedButton(
+                                    onClick = onOpenUnknownSourcesSettings,
+                                    border = BorderStroke(1.dp, RxAmber),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Allow 'Install Unknown Apps' Permission", color = RxAmber)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            Button(
+                                onClick = onInstallCoreUpdate,
+                                enabled = !busy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.coreUpdateAvailable) RxRed else RxCharcoalElevated,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (state.coreUpdateAvailable) "Download & Install Update" else "Reinstall Latest APK")
+                            }
+                        } else {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Tap Check Now to fetch Releases/manifest.json from GitHub.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("PEBBLE WATCHAPPS (.PBW)") }
+
+            val watchapps = state.manifest?.watchapps.orEmpty()
+            if (watchapps.isEmpty()) {
+                item {
+                    RxCard {
+                        Text(
+                            text = if (state.manifest == null) {
+                                "Check for updates to load Keepebble and Shutterbeam watchapp releases from GitHub."
+                            } else {
+                                "No watchapps listed in Releases/manifest.json."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            } else {
+                items(watchapps, key = { it.id }) { appArtifact ->
+                    val installedRecord = state.installedWatchapps[appArtifact.id]
+                    val updateAvailable = UpdateVersionComparator.isWatchappUpdateAvailable(
+                        installedVersion = installedRecord?.version,
+                        installedSha256 = installedRecord?.sha256,
+                        remote = appArtifact,
+                    )
+
+                    RxCard(borderColor = if (updateAvailable) RxRed else RxBorder) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(appArtifact.name, fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                    Text(
+                                        text = buildString {
+                                            append("GitHub: v${appArtifact.version}")
+                                            if (installedRecord != null) {
+                                                append(" · Watch: v${installedRecord.version}")
+                                            }
+                                            if (appArtifact.platforms.isNotEmpty()) {
+                                                append(" · ${appArtifact.platforms.joinToString(", ")}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RxTextSecondary,
+                                    )
+                                }
+                                StatusPill(
+                                    label = when {
+                                        updateAvailable -> "Update"
+                                        installedRecord != null -> "Current"
+                                        else -> "Available"
+                                    },
+                                    textColor = when {
+                                        updateAvailable -> RxErrorRed
+                                        installedRecord != null -> RxActiveGreen
+                                        else -> RxAmber
+                                    },
+                                    containerColor = when {
+                                        updateAvailable -> RxRedContainer
+                                        installedRecord != null -> RxActiveGreenBg
+                                        else -> RxAmberBg
+                                    },
+                                )
+                            }
+
+                            if (appArtifact.notes.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = appArtifact.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextPrimary,
+                                )
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "SHA-256: ${appArtifact.sha256.take(12)}… · ${formatByteSize(appArtifact.sizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RxTextSecondary,
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(
+                                    onClick = { onInstallWatchapp(appArtifact) },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (updateAvailable || installedRecord == null) RxRed else RxCharcoalElevated,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        when {
+                                            updateAvailable -> "Update on Watch"
+                                            installedRecord == null -> "Install on Watch"
+                                            else -> "Reinstall .pbw"
+                                        },
+                                    )
+                                }
+                                if (installedRecord == null || updateAvailable) {
+                                    TextButton(
+                                        onClick = { onMarkWatchappInstalled(appArtifact) },
+                                        enabled = !busy,
+                                    ) {
+                                        Text("Mark Installed", color = RxTextSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun DownloadProgressBanner(progress: DownloadProgressState) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "Downloading ${progress.label} (${formatByteSize(progress.downloadedBytes)} / ${
+                if (progress.totalBytes > 0L) formatByteSize(progress.totalBytes) else "?"
+            })",
+            style = MaterialTheme.typography.labelSmall,
+            color = RxTextPrimary,
+        )
+        Spacer(Modifier.height(6.dp))
+        if (progress.totalBytes > 0L) {
+            val fraction = (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = RxRedBright,
+                trackColor = RxCharcoalElevated,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = RxRedBright,
+                trackColor = RxCharcoalElevated,
+            )
+        }
+    }
+}
+
+private fun formatByteSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+}

@@ -102,9 +102,9 @@ class ShutterbeamMediaProjectionService : Service() {
         )
 
         val metrics = resources.displayMetrics
-        val captureW = 240
+        val captureW = 320
         val aspect = metrics.heightPixels.toFloat() / metrics.widthPixels.toFloat().coerceAtLeast(1f)
-        val captureH = (captureW * aspect).toInt().coerceIn(240, 560)
+        val captureH = (captureW * aspect).toInt().coerceIn(320, 720)
 
         val reader = ImageReader.newInstance(captureW, captureH, PixelFormat.RGBA_8888, 2)
         val vDisplay = projection.createVirtualDisplay(
@@ -164,22 +164,42 @@ class ShutterbeamMediaProjectionService : Service() {
                 reusablePixels = out
             }
 
-            // 16.16 fixed-point center sampling across cropped source region
+            // 16.16 fixed-point 2x2 box-filter downsampling across cropped source region
             val stepXFp = (desiredW shl 16) / targetWidth
             val stepYFp = (cropH shl 16) / targetHeight
-            var syFp = (topPx shl 16) + (stepYFp ushr 1)
+            var syFp = (topPx shl 16) + (stepYFp ushr 2)
 
             for (dy in 0 until targetHeight) {
-                val sy = (syFp ushr 16).coerceIn(0, srcH - 1)
-                val rowBase = sy * rowStride
-                var sxFp = (leftPx shl 16) + (stepXFp ushr 1)
+                val sy0 = (syFp ushr 16).coerceIn(0, srcH - 1)
+                val sy1 = (sy0 + 1).coerceAtMost(srcH - 1)
+                val rowBase0 = sy0 * rowStride
+                val rowBase1 = sy1 * rowStride
+                var sxFp = (leftPx shl 16) + (stepXFp ushr 2)
                 val outRowOffset = dy * targetWidth
                 for (dx in 0 until targetWidth) {
-                    val sx = (sxFp ushr 16).coerceIn(0, srcW - 1)
-                    val idx = rowBase + sx * pixelStride
-                    val r = buffer.get(idx).toInt() and 0xFF
-                    val g = buffer.get(idx + 1).toInt() and 0xFF
-                    val b = buffer.get(idx + 2).toInt() and 0xFF
+                    val sx0 = (sxFp ushr 16).coerceIn(0, srcW - 1)
+                    val sx1 = (sx0 + 1).coerceAtMost(srcW - 1)
+                    val offX0 = sx0 * pixelStride
+                    val offX1 = sx1 * pixelStride
+
+                    val i00 = rowBase0 + offX0
+                    val i10 = rowBase0 + offX1
+                    val i01 = rowBase1 + offX0
+                    val i11 = rowBase1 + offX1
+
+                    val r = ((buffer.get(i00).toInt() and 0xFF) +
+                        (buffer.get(i10).toInt() and 0xFF) +
+                        (buffer.get(i01).toInt() and 0xFF) +
+                        (buffer.get(i11).toInt() and 0xFF)) ushr 2
+                    val g = ((buffer.get(i00 + 1).toInt() and 0xFF) +
+                        (buffer.get(i10 + 1).toInt() and 0xFF) +
+                        (buffer.get(i01 + 1).toInt() and 0xFF) +
+                        (buffer.get(i11 + 1).toInt() and 0xFF)) ushr 2
+                    val b = ((buffer.get(i00 + 2).toInt() and 0xFF) +
+                        (buffer.get(i10 + 2).toInt() and 0xFF) +
+                        (buffer.get(i01 + 2).toInt() and 0xFF) +
+                        (buffer.get(i11 + 2).toInt() and 0xFF)) ushr 2
+
                     out[outRowOffset + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                     sxFp += stepXFp
                 }

@@ -248,6 +248,33 @@ static void draw_button_guide(GContext *ctx, GRect bounds) {
                      GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
+static void draw_outlined_text(GContext *ctx, const char *text, GFont font, GRect rect,
+                               GTextAlignment align) {
+  static const int8_t dx[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
+  static const int8_t dy[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
+
+  graphics_context_set_text_color(ctx, GColorBlack);
+  for (int i = 0; i < 8; i++) {
+    GRect off = GRect(rect.origin.x + dx[i], rect.origin.y + dy[i], rect.size.w, rect.size.h);
+    graphics_draw_text(ctx, text, font, off, GTextOverflowModeFill, align, NULL);
+  }
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, text, font, rect, GTextOverflowModeFill, align, NULL);
+}
+
+static void draw_mini_hint_icon(GContext *ctx, GRect bounds) {
+  int16_t cx = bounds.size.w - 13;
+  int16_t cy = bounds.size.h - 14;
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 3);
+  graphics_draw_circle(ctx, GPoint(cx, cy), 7);
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_circle(ctx, GPoint(cx, cy), 7);
+  draw_outlined_text(ctx, "?", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                     GRect(cx - 5, cy - 9, 10, 16), GTextAlignmentCenter);
+}
+
 static void view_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
 
@@ -282,35 +309,27 @@ static void view_update_proc(Layer *layer, GContext *ctx) {
     graphics_draw_text(ctx, "Opening camera...", fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(12, bounds.size.h / 2 + 4, bounds.size.w - 24, 20),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    graphics_draw_text(ctx, "DOWN: Button guide", fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                       GRect(8, bounds.size.h - 38, bounds.size.w - 16, 20),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   }
 
-  // Countdown overlay (3, 2, 1)
+  // Transparent backgroundless countdown overlay (3, 2, 1) with crisp thin black stroke
   if (s_countdown_sec > 0 && !s_camera_closed) {
     char num[4];
     snprintf(num, sizeof(num), "%u", (unsigned)s_countdown_sec);
-    GRect box = GRect((bounds.size.w - 76) / 2, (bounds.size.h - 76) / 2, 76, 76);
-    graphics_context_set_fill_color(ctx, GColorBlack);
-    graphics_fill_rect(ctx, box, 12, GCornersAll);
-    graphics_context_set_stroke_color(ctx, GColorRed);
-    graphics_context_set_stroke_width(ctx, 3);
-    graphics_draw_round_rect(ctx, box, 12);
-    graphics_context_set_text_color(ctx, GColorWhite);
-    graphics_draw_text(ctx, num, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
-                       GRect(box.origin.x, box.origin.y + 12, box.size.w, 50),
-                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+    GRect text_box = GRect((bounds.size.w - 80) / 2, (bounds.size.h - 54) / 2, 80, 54);
+    draw_outlined_text(ctx, num, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD),
+                       text_box, GTextAlignmentCenter);
   }
 
-  // Button icon guide overlay
+  // Button icon guide overlay or tiny ? corner hint
   if (s_show_guide) {
     draw_button_guide(ctx, bounds);
+  } else if (!s_camera_closed) {
+    draw_mini_hint_icon(ctx, bounds);
   }
 
-  // Status overlay banner at bottom (suppressed on Camera Closed)
+  // Status overlay banner at bottom (leaves room for bottom-right ? hint)
   if (s_banner_text[0] != '\0' && !s_camera_closed) {
-    GRect pill = GRect(16, bounds.size.h - 34, bounds.size.w - 32, 24);
+    GRect pill = GRect(12, bounds.size.h - 32, bounds.size.w - 40, 24);
     graphics_context_set_fill_color(ctx, GColorBlack);
     graphics_fill_rect(ctx, pill, 6, GCornersAll);
     graphics_context_set_stroke_color(ctx, GColorRed);

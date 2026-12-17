@@ -346,13 +346,25 @@ class ShutterbeamModule(
                         continue
                     }
 
-                    val targetFps = when (preset) {
-                        ShutterbeamProtocol.PRESET_TURBO_GRAY -> 5.0f
-                        ShutterbeamProtocol.PRESET_SMOOTH_COLOR -> 4.2f
-                        ShutterbeamProtocol.PRESET_MAX_DETAIL -> 3.3f
-                        else -> 4.0f
+                    val projectionActive = ShutterbeamMediaProjectionService.isRunning.value
+                    val targetFps = if (projectionActive) {
+                        when (preset) {
+                            ShutterbeamProtocol.PRESET_TURBO_GRAY -> 5.0f
+                            ShutterbeamProtocol.PRESET_SMOOTH_COLOR -> 4.2f
+                            ShutterbeamProtocol.PRESET_MAX_DETAIL -> 3.2f
+                            else -> 3.6f
+                        }
+                    } else {
+                        when (preset) {
+                            ShutterbeamProtocol.PRESET_TURBO_GRAY -> 5.0f
+                            ShutterbeamProtocol.PRESET_SMOOTH_COLOR -> 4.2f
+                            ShutterbeamProtocol.PRESET_MAX_DETAIL -> 3.3f
+                            else -> 4.0f
+                        }
                     }
-                    val dynamicBudget = (measuredBps / targetFps).toInt().coerceIn(1100, 3200)
+                    val budgetCeiling = if (projectionActive) 4600 else 3200
+                    val budgetFloor = if (projectionActive) 1300 else 1100
+                    val dynamicBudget = (measuredBps / targetFps).toInt().coerceIn(budgetFloor, budgetCeiling)
 
                     val encoded = encoder.encodeFrame(
                         argbPixels = pixels,
@@ -361,14 +373,17 @@ class ShutterbeamModule(
                         hiRes = hiRes,
                         grayscale2Bit = gray2Bit,
                         color256 = color256,
+                        sharpen = !gray2Bit,
                         maxFrameBytes = dynamicBudget,
                     )
 
                     if (preset == ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP) {
+                        val promoteThreshold = if (projectionActive) 4 else 2
+                        val promoteFrames = if (projectionActive) 2 else 4
                         if (!wasHiResAdaptive) {
-                            if (encoded.dirtyTileCount <= 2 && !encoded.hasPendingDirtyTiles) {
+                            if (encoded.dirtyTileCount <= promoteThreshold && !encoded.hasPendingDirtyTiles) {
                                 stillHalfFrames++
-                                if (stillHalfFrames >= 4) {
+                                if (stillHalfFrames >= promoteFrames) {
                                     wasHiResAdaptive = true
                                     stillHalfFrames = 0
                                 }

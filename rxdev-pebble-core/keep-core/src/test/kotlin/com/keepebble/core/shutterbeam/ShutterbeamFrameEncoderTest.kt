@@ -232,6 +232,7 @@ class ShutterbeamFrameEncoderTest {
             height = 228,
             hiRes = true,
             grayscale2Bit = false,
+            sharpen = true,
             maxChunkBytes = 900,
             maxFrameBytes = 12_000,
         )

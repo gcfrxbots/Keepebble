@@ -38,6 +38,7 @@ class ShutterbeamFrameEncoder {
     private var prevGray2Bit: Boolean = false
     private var prevColor256: Boolean = false
     private var frameCounter: Int = 0
+    private var scratchSharpened: IntArray = IntArray(0)
 
     // Reusable per-tile quantization scratch buffers (single-writer encoder)
     private val scratchUniqCodes = IntArray(256)
@@ -69,6 +70,7 @@ class ShutterbeamFrameEncoder {
         hiRes: Boolean,
         grayscale2Bit: Boolean,
         color256: Boolean = (!hiRes && !grayscale2Bit),
+        sharpen: Boolean = false,
         forceKeyframe: Boolean = false,
         maxChunkBytes: Int = ShutterbeamProtocol.MAX_TILE_CHUNK_BYTES,
         maxFrameBytes: Int = 2400,
@@ -115,6 +117,12 @@ class ShutterbeamFrameEncoder {
         val prevTilesRef = sentTiles!!
         val prevRgbRef = sentRgb!!
 
+        val sourcePixels = if (sharpen && !grayscale2Bit) {
+            sharpenFrameInto(argbPixels, width, height)
+        } else {
+            argbPixels
+        }
+
         val dirtyCandidates = ArrayList<ScoredTile>(tileCount)
 
         for (ty in 0 until rows) {
@@ -134,7 +142,7 @@ class ShutterbeamFrameEncoder {
                         val y = baseY + dy
                         val rowOff = y * width + baseX
                         for (dx in 0 until tileW) {
-                            val enhanced = enhancePixel(argbPixels[rowOff + dx])
+                            val enhanced = enhancePixel(sourcePixels[rowOff + dx])
                             tileRgb[rgbIdx++] = enhanced
                             val q = quantizeRgbToGray2Bit(enhanced, baseX + dx, y)
                             packed = packed or (q shl bitShift)
@@ -155,9 +163,9 @@ class ShutterbeamFrameEncoder {
                         val y = baseY + dy
                         val rowOff = y * width + baseX
                         for (dx in 0 until tileW) {
-                            val enhanced = enhancePixel(argbPixels[rowOff + dx])
+                            val enhanced = enhancePixel(sourcePixels[rowOff + dx])
                             tileRgb[outIdx] = enhanced
-                            tileBuf[outIdx] = quantizeRgbToColor256(enhanced)
+                            tileBuf[outIdx] = quantizeRgbToColor256(enhanced, baseX + dx, y)
                             outIdx++
                         }
                     }
@@ -167,7 +175,7 @@ class ShutterbeamFrameEncoder {
                         val y = baseY + dy
                         val rowOff = y * width + baseX
                         for (dx in 0 until tileW) {
-                            val enhanced = enhancePixel(argbPixels[rowOff + dx])
+                            val enhanced = enhancePixel(sourcePixels[rowOff + dx])
                             tileRgb[outIdx] = enhanced
                             tileBuf[outIdx] = quantizeRgbToGColor8(enhanced, baseX + dx, y)
                             outIdx++
@@ -389,14 +397,23 @@ class ShutterbeamFrameEncoder {
             }
         }
 
-        // For rich tiles (>4 colors): use CODEC_PACKBITS if strictly smaller than PAL4
+        if (uniqueCount <= 8) {
+            val pal8Exact = encodePal8Exact(rawTile, unique, uniqueCount)
+            return if (rle.size < pal8Exact.size) {
+                buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PACKBITS, rle)
+            } else {
+                buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL8, pal8Exact)
+            }
+        }
+
+        // For rich tiles (>8 colors): use CODEC_PACKBITS if strictly smaller than PAL4
         val pal4Size = 4 + (rawTile.size + 3) / 4
         if (rle.size <= pal4Size) {
             return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PACKBITS, rle)
         }
 
         val (pal4Payload, pal4AvgErrSq) = encodePalNQuantized(rawTile, color256, k = 4)
-        if (pal4AvgErrSq > 650) {
+        if (pal4AvgErrSq > 260) {
             val (pal8Payload, _) = encodePalNQuantized(rawTile, color256, k = 8)
             if (rle.size <= pal8Payload.size) {
                 return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PACKBITS, rle)
@@ -404,6 +421,74 @@ class ShutterbeamFrameEncoder {
             return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL8, pal8Payload)
         }
         return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL4, pal4Payload)
+    }
+
+    private fun sharpenFrameInto(src: IntArray, width: Int, height: Int): IntArray {
+        val total = width * height
+        if (scratchSharpened.size < total) {
+            scratchSharpened = IntArray(total)
+        }
+        val dst = scratchSharpened
+        System.arraycopy(src, 0, dst, 0, total)
+        if (width < 3 || height < 3) return dst
+
+        for (y in 1 until height - 1) {
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val idx = row + x
+                val c = src[idx]
+                val u = src[idx - width]
+                val d = src[idx + width]
+                val l = src[idx - 1]
+                val r = src[idx + 1]
+
+                val cR = (c ushr 16) and 0xFF
+                val cG = (c ushr 8) and 0xFF
+                val cB = c and 0xFF
+
+                val dR = 4 * cR - ((u ushr 16) and 0xFF) - ((d ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF)
+                val dG = 4 * cG - ((u ushr 8) and 0xFF) - ((d ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF)
+                val dB = 4 * cB - (u and 0xFF) - (d and 0xFF) - (l and 0xFF) - (r and 0xFF)
+
+                val outR = (cR + (dR shr 3)).coerceIn(0, 255)
+                val outG = (cG + (dG shr 3)).coerceIn(0, 255)
+                val outB = (cB + (dB shr 3)).coerceIn(0, 255)
+                dst[idx] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+            }
+        }
+        return dst
+    }
+
+    private fun encodePal8Exact(rawTile: ByteArray, palette: IntArray, count: Int): ByteArray {
+        val packedLen = (rawTile.size * 3 + 7) / 8
+        val out = ByteArray(8 + packedLen)
+        for (i in 0 until 8) {
+            out[i] = palette[if (i < count) i else 0].toByte()
+        }
+        var acc = 0
+        var bits = 0
+        var outIdx = 8
+        for (b in rawTile) {
+            val v = b.toInt() and 0xFF
+            var idx = 0
+            for (k in 0 until count) {
+                if (palette[k] == v) {
+                    idx = k
+                    break
+                }
+            }
+            acc = (acc shl 3) or idx
+            bits += 3
+            if (bits >= 8) {
+                bits -= 8
+                out[outIdx++] = ((acc ushr bits) and 0xFF).toByte()
+                acc = acc and ((1 shl bits) - 1)
+            }
+        }
+        if (bits > 0) {
+            out[outIdx] = ((acc shl (8 - bits)) and 0xFF).toByte()
+        }
+        return out
     }
 
     private fun buildTileRecord(tileIdx: Int, codec: Int, payload: ByteArray): ByteArray {
@@ -667,12 +752,26 @@ class ShutterbeamFrameEncoder {
     }
 
     companion object {
-        // Scaled 4x4 Bayer ordered dither offsets in [-40, +35]
+        // Scaled 4x4 Bayer ordered dither offsets for 2-bit gray
         private val BAYER_4X4 = arrayOf(
             intArrayOf(-40, 0, -30, 10),
             intArrayOf(20, -20, 30, -10),
             intArrayOf(-25, 15, -35, 5),
             intArrayOf(35, -5, 25, -15),
+        )
+
+        // Gentler 4x4 Bayer matrix for hi-res 200x228 color (sharper edges, less grain)
+        private val BAYER_4X4_CRISP = arrayOf(
+            intArrayOf(-24, 0, -18, 6),
+            intArrayOf(12, -12, 18, -6),
+            intArrayOf(-15, 9, -21, 3),
+            intArrayOf(21, -3, 15, -9),
+        )
+
+        // Subtle 2x2 threshold-smoothing dither for 256-color gradients without grain
+        private val COLOR256_DITHER_2X2 = arrayOf(
+            intArrayOf(-6, 6),
+            intArrayOf(3, -3),
         )
 
         private val RB_LEVELS_6 = intArrayOf(0, 85, 128, 170, 213, 255)
@@ -736,10 +835,18 @@ class ShutterbeamFrameEncoder {
             return (r shl 16) or (g shl 8) or b
         }
 
+        fun quantizeRgbToColor256(argb: Int, x: Int, y: Int): Byte {
+            return quantizeRgbToColor256WithDither(argb, COLOR256_DITHER_2X2[y and 1][x and 1])
+        }
+
         fun quantizeRgbToColor256(argb: Int): Byte {
-            val r = (argb ushr 16) and 0xFF
-            val g = (argb ushr 8) and 0xFF
-            val b = argb and 0xFF
+            return quantizeRgbToColor256WithDither(argb, 0)
+        }
+
+        private fun quantizeRgbToColor256WithDither(argb: Int, dither: Int): Byte {
+            val r = (((argb ushr 16) and 0xFF) + dither).coerceIn(0, 255)
+            val g = (((argb ushr 8) and 0xFF) + dither).coerceIn(0, 255)
+            val b = ((argb and 0xFF) + dither).coerceIn(0, 255)
 
             val rIdx = nearestIndex(r, RB_LEVELS_6)
             val gIdx = nearestIndex(g, G_LEVELS_7)
@@ -792,7 +899,7 @@ class ShutterbeamFrameEncoder {
         }
 
         fun quantizeRgbToGColor8(argb: Int, x: Int, y: Int): Byte {
-            val d = BAYER_4X4[y and 3][x and 3]
+            val d = BAYER_4X4_CRISP[y and 3][x and 3]
             val r = (((argb ushr 16) and 0xFF) + d).coerceIn(0, 255)
             val g = (((argb ushr 8) and 0xFF) + d).coerceIn(0, 255)
             val b = ((argb and 0xFF) + d).coerceIn(0, 255)

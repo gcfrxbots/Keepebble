@@ -9,11 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -33,20 +29,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Optional High-FPS capture backend using a GPU-scaled VirtualDisplay + MediaProjection.
+ * High-FPS capture backend using a VirtualDisplay + zero-copy ImageReader ByteBuffer sampling.
  */
 class ShutterbeamMediaProjectionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var rowBitmap: Bitmap? = null
-    private var scaledBitmap: Bitmap? = null
-    private var scaledCanvas: Canvas? = null
     private var reusablePixels: IntArray? = null
     private var lastCachedCropKey: String = ""
-    private var scaledWidth = 0
-    private var scaledHeight = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -134,6 +125,10 @@ class ShutterbeamMediaProjectionService : Service() {
         _isRunning.value = true
     }
 
+    /**
+     * Samples the latest ImageReader RGBA_8888 ByteBuffer directly into an ARGB IntArray
+     * without allocating or copying intermediate Bitmaps.
+     */
     @Synchronized
     fun captureLatestPixels(
         targetWidth: Int,
@@ -152,39 +147,15 @@ class ShutterbeamMediaProjectionService : Service() {
             val buffer = plane.buffer
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * image.width
-            val rawW = image.width + rowPadding / pixelStride
-            val rawH = image.height
+            val srcW = image.width
+            val srcH = image.height
 
-            var rb = rowBitmap
-            if (rb == null || rb.width != rawW || rb.height != rawH) {
-                rb?.recycle()
-                rb = Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
-                rowBitmap = rb
-            }
-            buffer.rewind()
-            rb.copyPixelsFromBuffer(buffer)
-
-            var outBmp = scaledBitmap
-            if (outBmp == null || scaledWidth != targetWidth || scaledHeight != targetHeight) {
-                outBmp?.recycle()
-                outBmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                scaledBitmap = outBmp
-                scaledCanvas = Canvas(outBmp)
-                scaledWidth = targetWidth
-                scaledHeight = targetHeight
-            }
-
-            val topPx = (image.height * cropTopFrac).toInt().coerceIn(0, image.height - 16)
-            val botPx = (image.height * cropBottomFrac).toInt().coerceIn(topPx + 16, image.height)
+            val topPx = (srcH * cropTopFrac).toInt().coerceIn(0, (srcH - 16).coerceAtLeast(0))
+            val botPx = (srcH * cropBottomFrac).toInt().coerceIn(topPx + 16, srcH)
             val cropH = (botPx - topPx).coerceAtLeast(1)
             val targetAspect = targetWidth.toFloat() / targetHeight.toFloat()
-            val desiredW = (cropH * targetAspect).toInt().coerceIn(16, image.width)
-            val leftPx = ((image.width - desiredW) / 2).coerceAtLeast(0)
-
-            val srcRect = Rect(leftPx, topPx, (leftPx + desiredW).coerceAtMost(image.width), botPx)
-            val dstRect = Rect(0, 0, targetWidth, targetHeight)
-            scaledCanvas?.drawBitmap(rb, srcRect, dstRect, SMOOTH_PAINT)
+            val desiredW = (cropH * targetAspect).toInt().coerceIn(16, srcW)
+            val leftPx = ((srcW - desiredW) / 2).coerceAtLeast(0)
 
             val needed = targetWidth * targetHeight
             var out = reusablePixels
@@ -192,7 +163,29 @@ class ShutterbeamMediaProjectionService : Service() {
                 out = IntArray(needed)
                 reusablePixels = out
             }
-            outBmp.getPixels(out, 0, targetWidth, 0, 0, targetWidth, targetHeight)
+
+            // 16.16 fixed-point center sampling across cropped source region
+            val stepXFp = (desiredW shl 16) / targetWidth
+            val stepYFp = (cropH shl 16) / targetHeight
+            var syFp = (topPx shl 16) + (stepYFp ushr 1)
+
+            for (dy in 0 until targetHeight) {
+                val sy = (syFp ushr 16).coerceIn(0, srcH - 1)
+                val rowBase = sy * rowStride
+                var sxFp = (leftPx shl 16) + (stepXFp ushr 1)
+                val outRowOffset = dy * targetWidth
+                for (dx in 0 until targetWidth) {
+                    val sx = (sxFp ushr 16).coerceIn(0, srcW - 1)
+                    val idx = rowBase + sx * pixelStride
+                    val r = buffer.get(idx).toInt() and 0xFF
+                    val g = buffer.get(idx + 1).toInt() and 0xFF
+                    val b = buffer.get(idx + 2).toInt() and 0xFF
+                    out[outRowOffset + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    sxFp += stepXFp
+                }
+                syFp += stepYFp
+            }
+
             lastCachedCropKey = cropKey
             out
         } catch (t: Throwable) {
@@ -214,11 +207,6 @@ class ShutterbeamMediaProjectionService : Service() {
         imageReader = null
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
-        rowBitmap?.recycle()
-        rowBitmap = null
-        scaledBitmap?.recycle()
-        scaledBitmap = null
-        scaledCanvas = null
         reusablePixels = null
         lastCachedCropKey = ""
     }
@@ -251,8 +239,8 @@ class ShutterbeamMediaProjectionService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Shutterbeam High-FPS Active")
-            .setContentText("Streaming live camera viewfinder to Pebble Time 2")
+            .setContentTitle("Shutterbeam High-FPS Armed")
+            .setContentText("Streams live when phone camera is open; pauses in standby")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
@@ -263,7 +251,6 @@ class ShutterbeamMediaProjectionService : Service() {
         private const val TAG = "ShutterbeamProjection"
         private const val CHANNEL_ID = "shutterbeam_projection_channel"
         private const val NOTIFICATION_ID = 4190
-        private val SMOOTH_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
 
         const val ACTION_START = "com.keepebble.companion.shutterbeam.START"
         const val ACTION_STOP = "com.keepebble.companion.shutterbeam.STOP"

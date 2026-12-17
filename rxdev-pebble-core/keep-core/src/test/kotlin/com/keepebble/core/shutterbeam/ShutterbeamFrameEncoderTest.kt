@@ -36,6 +36,48 @@ class ShutterbeamFrameEncoderTest {
     }
 
     @Test
+    fun `encodeFrame upgrades high-detail multi-color tiles to CODEC_PAL8 and round-trips cleanly`() {
+        val encoder = ShutterbeamFrameEncoder()
+        val w = ShutterbeamProtocol.HALF_WIDTH
+        val h = ShutterbeamProtocol.HALF_HEIGHT
+        val palette8Rgb = intArrayOf(
+            0xFF000000.toInt(),
+            0xFFFFFFFF.toInt(),
+            0xFFFF0000.toInt(),
+            0xFF00FF00.toInt(),
+            0xFF0000FF.toInt(),
+            0xFFFFFF00.toInt(),
+            0xFFFF00FF.toInt(),
+            0xFF00FFFF.toInt(),
+        )
+        val pixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            // High-detail 8-color pattern inside tile 0, flat elsewhere
+            if (x < ShutterbeamProtocol.HALF_TILE_W && y < ShutterbeamProtocol.HALF_TILE_H) {
+                palette8Rgb[(x + y) and 7]
+            } else {
+                0xFF202020.toInt()
+            }
+        }
+
+        val frame = encoder.encodeFrame(pixels, w, h, hiRes = false, grayscale2Bit = false)
+        val chunkData = frame.chunks.first().data
+        val codecTile0 = chunkData[1].toInt() and 0xFF
+        val lenTile0 = (chunkData[2].toInt() and 0xFF) or ((chunkData[3].toInt() and 0xFF) shl 8)
+        assertEquals(ShutterbeamProtocol.CODEC_PAL8, codecTile0)
+        assertEquals(8 + ((190 * 3 + 7) / 8), lenTile0)
+
+        val decoded = ShutterbeamFrameEncoder.pal8Decode(
+            chunkData.copyOfRange(4, 4 + lenTile0),
+            190,
+        )
+        assertEquals(190, decoded.size)
+        // Verify all 8 quantized codes were preserved losslessly across the 8-color tile
+        assertEquals(8, decoded.toSet().size)
+    }
+
+    @Test
     fun `color256 maps neutral gray steps accurately without color tint`() {
         val c0 = ShutterbeamFrameEncoder.quantizeRgbToColor256(0xFF000000.toInt()).toInt() and 0xFF
         val c43 = ShutterbeamFrameEncoder.quantizeRgbToColor256(0xFF2B2B2B.toInt()).toInt() and 0xFF

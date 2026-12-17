@@ -17,8 +17,9 @@
 #define MSG_W2P_START      1
 #define MSG_W2P_SHUTTER    2
 #define MSG_W2P_SET_PRESET 3
-#define MSG_W2P_FRAME_ACK  4
-#define MSG_W2P_STOP       5
+#define MSG_W2P_FRAME_ACK     4
+#define MSG_W2P_STOP          5
+#define MSG_W2P_SWITCH_CAMERA 6
 
 // Phone -> Watch opcodes
 #define MSG_P2W_TILE_CHUNK  10
@@ -31,6 +32,7 @@
 #define FLAG_KEYFRAME       0x04
 #define FLAG_LAST_CHUNK     0x08
 #define FLAG_COLOR256       0x10
+#define FLAG_KEEP_BACKLIGHT 0x20
 
 // Status codes
 #define STATUS_STREAMING      0
@@ -38,6 +40,7 @@
 #define STATUS_SNAPPED        2
 #define STATUS_SETUP_REQUIRED 3
 #define STATUS_ERROR          4
+#define STATUS_CAMERA_CLOSED  5
 
 // Quality presets
 #define PRESET_TURBO_GRAY     0
@@ -69,6 +72,7 @@
 #define CODEC_PAL2     3
 #define CODEC_PAL4     4
 #define CODEC_PACK6    5
+#define CODEC_PAL8     6
 
 #define APPMESSAGE_INBOX_SIZE  2560
 #define APPMESSAGE_OUTBOX_SIZE 256

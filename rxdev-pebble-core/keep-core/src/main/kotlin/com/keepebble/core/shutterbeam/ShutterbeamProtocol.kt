@@ -24,6 +24,7 @@ object ShutterbeamProtocol {
     const val MSG_W2P_SET_PRESET: UByte = 3u
     const val MSG_W2P_FRAME_ACK: UByte = 4u
     const val MSG_W2P_STOP: UByte = 5u
+    const val MSG_W2P_SWITCH_CAMERA: UByte = 6u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_TILE_CHUNK: UByte = 10u
@@ -36,6 +37,7 @@ object ShutterbeamProtocol {
     const val FLAG_KEYFRAME: UByte = 0x04u
     const val FLAG_LAST_CHUNK: UByte = 0x08u
     const val FLAG_COLOR256: UByte = 0x10u
+    const val FLAG_KEEP_BACKLIGHT: UByte = 0x20u
 
     // Status codes
     const val STATUS_STREAMING: UByte = 0u
@@ -43,6 +45,7 @@ object ShutterbeamProtocol {
     const val STATUS_SNAPPED: UByte = 2u
     const val STATUS_SETUP_REQUIRED: UByte = 3u
     const val STATUS_ERROR: UByte = 4u
+    const val STATUS_CAMERA_CLOSED: UByte = 5u
 
     // Quality presets
     const val PRESET_TURBO_GRAY: UByte = 0u
@@ -74,6 +77,7 @@ object ShutterbeamProtocol {
     const val CODEC_PAL2 = 3
     const val CODEC_PAL4 = 4
     const val CODEC_PACK6 = 5
+    const val CODEC_PAL8 = 6
 
     const val MAX_TILE_CHUNK_BYTES = 1800
 

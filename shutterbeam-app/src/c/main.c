@@ -8,18 +8,25 @@
 #define PERSIST_KEY_PRESET 1
 #define FLASH_DURATION_MS 220
 #define BANNER_DURATION_MS 1800
+#define GUIDE_DURATION_MS 7000
+#define BACKLIGHT_IDLE_MS 5000
 
 static Window *s_window = NULL;
 static Layer *s_view_layer = NULL;
 
 static uint8_t s_preset = PRESET_ADAPTIVE_CRISP;
 static bool s_flash_active = false;
+static bool s_camera_closed = false;
+static bool s_show_guide = false;
+static bool s_backlight_held = false;
 static uint8_t s_countdown_sec = 0;
 static char s_banner_text[44] = "";
 
 static AppTimer *s_flash_timer = NULL;
 static AppTimer *s_banner_timer = NULL;
 static AppTimer *s_countdown_timer = NULL;
+static AppTimer *s_guide_timer = NULL;
+static AppTimer *s_backlight_timer = NULL;
 
 static const uint32_t s_snap_vibe_seg[] = { 35, 35, 45 };
 static const VibePattern s_snap_vibe = {
@@ -33,16 +40,6 @@ static const VibePattern s_tick_vibe = {
   .num_segments = ARRAY_LENGTH(s_tick_vibe_seg),
 };
 
-static const char *preset_name(uint8_t preset) {
-  switch (preset) {
-    case PRESET_TURBO_GRAY: return "Turbo Gray";
-    case PRESET_SMOOTH_COLOR: return "Smooth Color";
-    case PRESET_MAX_DETAIL: return "Max Detail";
-    case PRESET_ADAPTIVE_CRISP:
-    default: return "Adaptive Crisp";
-  }
-}
-
 static void flash_timer_cb(void *ctx) {
   (void)ctx;
   s_flash_timer = NULL;
@@ -55,6 +52,44 @@ static void banner_timer_cb(void *ctx) {
   s_banner_timer = NULL;
   s_banner_text[0] = '\0';
   if (s_view_layer) layer_mark_dirty(s_view_layer);
+}
+
+static void guide_timer_cb(void *ctx) {
+  (void)ctx;
+  s_guide_timer = NULL;
+  s_show_guide = false;
+  if (s_view_layer) layer_mark_dirty(s_view_layer);
+}
+
+static void backlight_timer_cb(void *ctx) {
+  (void)ctx;
+  s_backlight_timer = NULL;
+  if (s_backlight_held) {
+    light_enable(false);
+    s_backlight_held = false;
+  }
+}
+
+static void set_backlight_hold(bool hold) {
+  if (s_backlight_timer) {
+    app_timer_cancel(s_backlight_timer);
+    s_backlight_timer = NULL;
+  }
+  if (hold != s_backlight_held) {
+    light_enable(hold);
+    s_backlight_held = hold;
+  }
+  if (hold) {
+    s_backlight_timer = app_timer_register(BACKLIGHT_IDLE_MS, backlight_timer_cb, NULL);
+  }
+}
+
+static void hide_guide(void) {
+  s_show_guide = false;
+  if (s_guide_timer) {
+    app_timer_cancel(s_guide_timer);
+    s_guide_timer = NULL;
+  }
 }
 
 static void show_banner(const char *msg) {
@@ -78,6 +113,11 @@ static void fire_immediate_shutter(void) {
 static void countdown_timer_cb(void *ctx) {
   (void)ctx;
   s_countdown_timer = NULL;
+  if (s_camera_closed) {
+    s_countdown_sec = 0;
+    if (s_view_layer) layer_mark_dirty(s_view_layer);
+    return;
+  }
   if (s_countdown_sec <= 1) {
     s_countdown_sec = 0;
     fire_immediate_shutter();
@@ -89,10 +129,131 @@ static void countdown_timer_cb(void *ctx) {
   s_countdown_timer = app_timer_register(1000, countdown_timer_cb, NULL);
 }
 
+static void draw_camera_closed_view(GContext *ctx, GRect bounds) {
+  GColor bg = GColorFromRGB(0x26, 0x26, 0x26);
+  graphics_context_set_fill_color(ctx, bg);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  int16_t cx = bounds.size.w / 2;
+  int16_t cy = bounds.size.h / 2 - 26;
+
+  // Viewfinder top hump
+  GRect hump = GRect(cx - 14, cy - 26, 28, 10);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, hump, 3, GCornersTop);
+
+  // Camera body
+  GRect body = GRect(cx - 32, cy - 18, 64, 42);
+  graphics_fill_rect(ctx, body, 7, GCornersAll);
+
+  // Outer dark lens cut + white lens ring + dark inner lens dot
+  graphics_context_set_fill_color(ctx, bg);
+  graphics_fill_circle(ctx, GPoint(cx, cy + 3), 13);
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_circle(ctx, GPoint(cx, cy + 3), 8);
+
+  // Flash dot in upper-right of camera body
+  graphics_context_set_fill_color(ctx, bg);
+  graphics_fill_circle(ctx, GPoint(cx + 21, cy - 9), 3);
+
+  // Bold diagonal slash with charcoal halo separating it cleanly from the white camera icon
+  GPoint slash_a = GPoint(cx - 30, cy + 28);
+  GPoint slash_b = GPoint(cx + 30, cy - 28);
+  graphics_context_set_stroke_color(ctx, bg);
+  graphics_context_set_stroke_width(ctx, 9);
+  graphics_draw_line(ctx, slash_a, slash_b);
+  graphics_context_set_stroke_color(ctx, GColorRed);
+  graphics_context_set_stroke_width(ctx, 5);
+  graphics_draw_line(ctx, slash_a, slash_b);
+
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "Camera Closed", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(10, cy + 38, bounds.size.w - 20, 30),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  graphics_context_set_text_color(ctx, GColorLightGray);
+  graphics_draw_text(ctx, "SELECT to reopen camera", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                     GRect(10, cy + 72, bounds.size.w - 20, 20),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+static void draw_guide_pill(GContext *ctx, GRect box) {
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, box, 6, GCornersAll);
+  graphics_context_set_stroke_color(ctx, GColorRed);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_round_rect(ctx, box, 6);
+}
+
+static void draw_button_guide(GContext *ctx, GRect bounds) {
+  GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+
+  // BACK button guide (top-left): left arrow + "Exit"
+  GRect back_box = GRect(4, 24, 68, 28);
+  draw_guide_pill(ctx, back_box);
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 2);
+  int16_t by = back_box.origin.y + 14;
+  graphics_draw_line(ctx, GPoint(13, by), GPoint(24, by));
+  graphics_draw_line(ctx, GPoint(13, by), GPoint(18, by - 4));
+  graphics_draw_line(ctx, GPoint(13, by), GPoint(18, by + 4));
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "Exit", label_font,
+                     GRect(28, back_box.origin.y + 5, 36, 18),
+                     GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+
+  // UP button guide (top-right): "Flip" + circular flip arrows
+  GRect up_box = GRect(bounds.size.w - 82, 24, 78, 28);
+  draw_guide_pill(ctx, up_box);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "Flip", label_font,
+                     GRect(up_box.origin.x + 8, up_box.origin.y + 5, 34, 18),
+                     GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+  int16_t fx = up_box.origin.x + 58;
+  int16_t fy = up_box.origin.y + 14;
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_circle(ctx, GPoint(fx, fy), 6);
+  graphics_draw_line(ctx, GPoint(fx + 3, fy - 7), GPoint(fx + 7, fy - 3));
+  graphics_draw_line(ctx, GPoint(fx - 7, fy + 3), GPoint(fx - 3, fy + 7));
+
+  // SELECT button guide (middle-right): "Snap / 3s" + shutter circle-in-camera icon
+  GRect sel_box = GRect(bounds.size.w - 108, (bounds.size.h / 2) - 15, 104, 30);
+  draw_guide_pill(ctx, sel_box);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "Snap / 3s", label_font,
+                     GRect(sel_box.origin.x + 8, sel_box.origin.y + 6, 66, 18),
+                     GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+  int16_t sx = sel_box.origin.x + 84;
+  int16_t sy = sel_box.origin.y + 15;
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, GRect(sx - 9, sy - 6, 18, 13), 2, GCornersAll);
+  graphics_context_set_fill_color(ctx, GColorRed);
+  graphics_fill_circle(ctx, GPoint(sx, sy), 4);
+
+  // DOWN button guide (bottom-right): "Hide" + "?" badge
+  GRect dn_box = GRect(bounds.size.w - 82, bounds.size.h - 52, 78, 28);
+  draw_guide_pill(ctx, dn_box);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "Hide", label_font,
+                     GRect(dn_box.origin.x + 10, dn_box.origin.y + 5, 36, 18),
+                     GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+  int16_t qx = dn_box.origin.x + 58;
+  int16_t qy = dn_box.origin.y + 14;
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_circle(ctx, GPoint(qx, qy), 7);
+  graphics_draw_text(ctx, "?", label_font,
+                     GRect(qx - 5, qy - 9, 10, 16),
+                     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+
 static void view_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
 
-  if (decoder_has_frame() && decoder_get_bitmap()) {
+  if (s_camera_closed) {
+    draw_camera_closed_view(ctx, bounds);
+  } else if (decoder_has_frame() && decoder_get_bitmap()) {
     graphics_draw_bitmap_in_rect(ctx, decoder_get_bitmap(), bounds);
   } else {
     // Dark RX Charcoal standby viewfinder until first frame lands
@@ -121,13 +282,13 @@ static void view_update_proc(Layer *layer, GContext *ctx) {
     graphics_draw_text(ctx, "Opening camera...", fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(12, bounds.size.h / 2 + 4, bounds.size.w - 24, 20),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    graphics_draw_text(ctx, "SELECT: Snap | HOLD: 3s", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    graphics_draw_text(ctx, "DOWN: Button guide", fonts_get_system_font(FONT_KEY_GOTHIC_14),
                        GRect(8, bounds.size.h - 38, bounds.size.w - 16, 20),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   }
 
-  // Countdown overlay
-  if (s_countdown_sec > 0) {
+  // Countdown overlay (3, 2, 1)
+  if (s_countdown_sec > 0 && !s_camera_closed) {
     char num[4];
     snprintf(num, sizeof(num), "%u", (unsigned)s_countdown_sec);
     GRect box = GRect((bounds.size.w - 76) / 2, (bounds.size.h - 76) / 2, 76, 76);
@@ -142,8 +303,13 @@ static void view_update_proc(Layer *layer, GContext *ctx) {
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   }
 
-  // Status / preset overlay banner at bottom
-  if (s_banner_text[0] != '\0') {
+  // Button icon guide overlay
+  if (s_show_guide) {
+    draw_button_guide(ctx, bounds);
+  }
+
+  // Status overlay banner at bottom (suppressed on Camera Closed)
+  if (s_banner_text[0] != '\0' && !s_camera_closed) {
     GRect pill = GRect(16, bounds.size.h - 34, bounds.size.w - 32, 24);
     graphics_context_set_fill_color(ctx, GColorBlack);
     graphics_fill_rect(ctx, pill, 6, GCornersAll);
@@ -167,6 +333,14 @@ static void view_update_proc(Layer *layer, GContext *ctx) {
 static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
+  hide_guide();
+  if (s_camera_closed) {
+    s_camera_closed = false;
+    comm_send_start(s_preset);
+    show_banner("Opening camera...");
+    if (s_view_layer) layer_mark_dirty(s_view_layer);
+    return;
+  }
   if (s_countdown_timer) {
     app_timer_cancel(s_countdown_timer);
     s_countdown_timer = NULL;
@@ -178,6 +352,8 @@ static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
 static void select_long_click_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
+  if (s_camera_closed) return;
+  hide_guide();
   if (s_countdown_timer) app_timer_cancel(s_countdown_timer);
   s_countdown_sec = 3;
   vibes_enqueue_custom_pattern(s_tick_vibe);
@@ -185,24 +361,34 @@ static void select_long_click_cb(ClickRecognizerRef recognizer, void *context) {
   s_countdown_timer = app_timer_register(1000, countdown_timer_cb, NULL);
 }
 
-static void cycle_preset(int8_t delta) {
-  int16_t next = ((int16_t)s_preset + delta + 4) % 4;
-  s_preset = (uint8_t)next;
-  persist_write_int(PERSIST_KEY_PRESET, s_preset);
-  comm_send_set_preset(s_preset);
-  show_banner(preset_name(s_preset));
-}
-
 static void up_click_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
-  cycle_preset(-1);
+  hide_guide();
+  if (s_camera_closed) {
+    s_camera_closed = false;
+    comm_send_start(s_preset);
+    show_banner("Opening camera...");
+    if (s_view_layer) layer_mark_dirty(s_view_layer);
+    return;
+  }
+  vibes_enqueue_custom_pattern(s_tick_vibe);
+  comm_send_switch_camera();
+  show_banner("Flipping camera...");
 }
 
 static void down_click_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
-  cycle_preset(1);
+  s_show_guide = !s_show_guide;
+  if (s_guide_timer) {
+    app_timer_cancel(s_guide_timer);
+    s_guide_timer = NULL;
+  }
+  if (s_show_guide) {
+    s_guide_timer = app_timer_register(GUIDE_DURATION_MS, guide_timer_cb, NULL);
+  }
+  if (s_view_layer) layer_mark_dirty(s_view_layer);
 }
 
 static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
@@ -217,6 +403,11 @@ static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
     show_banner("Timer cancelled");
     return;
   }
+  if (s_show_guide) {
+    hide_guide();
+    if (s_view_layer) layer_mark_dirty(s_view_layer);
+    return;
+  }
   comm_send_stop();
   window_stack_pop_all(true);
 }
@@ -224,30 +415,43 @@ static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
 static void click_config_provider(void *context) {
   (void)context;
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click_cb);
-  window_long_click_subscribe(BUTTON_ID_SELECT, 550, select_long_click_cb, NULL);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 500, select_long_click_cb, NULL);
   window_single_click_subscribe(BUTTON_ID_UP, up_click_cb);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click_cb);
   window_single_click_subscribe(BUTTON_ID_BACK, back_click_cb);
 }
 
-static void on_frame_received(bool frame_ready) {
+static void on_frame_received(bool frame_ready, bool keep_backlight) {
   (void)frame_ready;
+  s_camera_closed = false;
+  set_backlight_hold(keep_backlight);
   if (s_view_layer) {
     layer_mark_dirty(s_view_layer);
   }
 }
 
 static void on_status_received(uint8_t status, const char *text, bool is_shutter_ack) {
+  if (status == STATUS_CAMERA_CLOSED) {
+    s_camera_closed = true;
+    set_backlight_hold(false);
+    s_countdown_sec = 0;
+    if (s_countdown_timer) {
+      app_timer_cancel(s_countdown_timer);
+      s_countdown_timer = NULL;
+    }
+    s_banner_text[0] = '\0';
+    if (s_view_layer) layer_mark_dirty(s_view_layer);
+    return;
+  }
+
   if (is_shutter_ack) {
     if (status == STATUS_SNAPPED) {
       show_banner("Photo captured!");
     } else if (text && text[0] != '\0') {
       show_banner(text);
     }
-  } else if (status == STATUS_SETUP_REQUIRED || status == STATUS_ERROR) {
-    if (text && text[0] != '\0') {
-      show_banner(text);
-    }
+  } else if (text && text[0] != '\0' && status != STATUS_STREAMING) {
+    show_banner(text);
   }
 }
 
@@ -273,6 +477,11 @@ static void window_unload(Window *window) {
     app_timer_cancel(s_countdown_timer);
     s_countdown_timer = NULL;
   }
+  if (s_guide_timer) {
+    app_timer_cancel(s_guide_timer);
+    s_guide_timer = NULL;
+  }
+  set_backlight_hold(false);
   if (s_view_layer) {
     layer_destroy(s_view_layer);
     s_view_layer = NULL;
@@ -301,6 +510,7 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  set_backlight_hold(false);
   comm_send_stop();
   comm_deinit();
   if (s_window) {

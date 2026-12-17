@@ -95,6 +95,25 @@ static void pal4_decode(const uint8_t *src, uint16_t src_len,
   }
 }
 
+static void pal8_decode(const uint8_t *src, uint16_t src_len,
+                        uint8_t *dst, uint16_t expected_len) {
+  if (src_len < 8) return;
+  uint32_t acc = 0;
+  uint8_t bits = 0;
+  uint16_t si = 8;
+  uint16_t di = 0;
+  while (di < expected_len) {
+    while (bits < 3 && si < src_len) {
+      acc = (acc << 8) | src[si++];
+      bits += 8;
+    }
+    if (bits < 3) break;
+    bits -= 3;
+    dst[di++] = src[(acc >> bits) & 0x07];
+    acc &= (1u << bits) - 1u;
+  }
+}
+
 static void pack6_decode(const uint8_t *src, uint16_t src_len,
                          uint8_t *dst, uint16_t expected_len) {
   uint16_t si = 0;
@@ -307,6 +326,14 @@ bool decoder_apply_chunk(uint8_t flags, const uint8_t *data, uint16_t len) {
             valid = false;
           } else {
             pal4_decode(tile_src, payload_len, s_tile_buf, expected_raw);
+            tile_src = s_tile_buf;
+          }
+          break;
+        case CODEC_PAL8:
+          if (payload_len < 8) {
+            valid = false;
+          } else {
+            pal8_decode(tile_src, payload_len, s_tile_buf, expected_raw);
             tile_src = s_tile_buf;
           }
           break;

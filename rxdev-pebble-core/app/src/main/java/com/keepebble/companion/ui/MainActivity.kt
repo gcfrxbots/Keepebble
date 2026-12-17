@@ -433,7 +433,9 @@ private fun RxDevPebbleCoreApp(
                     val a11y = RxShutterAccessibilityService.instance
                     if (a11y != null) {
                         shutterbeamModule.testLaunchCamera()
-                        a11y.showCalibrationOverlay { isLandscape, xFrac, yFrac ->
+                        a11y.showCalibrationOverlay(
+                            bannerText = "Tap the stock camera's Shutter button to save coordinates",
+                        ) { isLandscape, xFrac, yFrac ->
                             shutterbeamModule.updateSettings {
                                 if (isLandscape) {
                                     it.copy(landscapeTapXFrac = xFrac, landscapeTapYFrac = yFrac)
@@ -444,8 +446,22 @@ private fun RxDevPebbleCoreApp(
                         }
                     }
                 },
-                onToggleDemoFeed = { demo ->
-                    shutterbeamModule.updateSettings { it.copy(demoFeedEnabled = demo) }
+                onCalibrateFlip = {
+                    val a11y = RxShutterAccessibilityService.instance
+                    if (a11y != null) {
+                        shutterbeamModule.testLaunchCamera()
+                        a11y.showCalibrationOverlay(
+                            bannerText = "Tap the camera's Flip (front/back) button to save coordinates",
+                        ) { isLandscape, xFrac, yFrac ->
+                            shutterbeamModule.updateSettings {
+                                if (isLandscape) {
+                                    it.copy(switchLandscapeTapXFrac = xFrac, switchLandscapeTapYFrac = yFrac)
+                                } else {
+                                    it.copy(switchPortraitTapXFrac = xFrac, switchPortraitTapYFrac = yFrac)
+                                }
+                            }
+                        }
+                    }
                 },
                 onPresetChange = { preset ->
                     shutterbeamModule.updateSettings { it.copy(preset = preset) }
@@ -454,6 +470,9 @@ private fun RxDevPebbleCoreApp(
                     shutterbeamModule.updateSettings {
                         it.copy(cropTopFrac = top, cropBottomFrac = bottom)
                     }
+                },
+                onToggleKeepBacklight = { keepOn ->
+                    shutterbeamModule.updateSettings { it.copy(keepBacklightOn = keepOn) }
                 },
                 onToggleHighFps = {
                     if (projectionRunning) {
@@ -766,7 +785,7 @@ private fun DashboardScreen(
             item {
                 SystemMenuCard(
                     icon = Icons.Default.Watch,
-                    title = "Watch & Dev Bridge",
+                    title = "Watch Connection",
                     subtitle = watchSummary,
                     badgeLabel = if (watchOnline) "Connected" else "Setup",
                     badgeTextColor = if (watchOnline) RxActiveGreen else RxTextSecondary,
@@ -1134,9 +1153,10 @@ private fun ShutterbeamScreen(
     onTestLaunchCamera: () -> Unit,
     onToggleAutoDetect: (Boolean) -> Unit,
     onCalibrateShutter: () -> Unit,
-    onToggleDemoFeed: (Boolean) -> Unit,
+    onCalibrateFlip: () -> Unit,
     onPresetChange: (Int) -> Unit,
     onCropChange: (Float, Float) -> Unit,
+    onToggleKeepBacklight: (Boolean) -> Unit,
     onToggleHighFps: () -> Unit,
 ) {
     val settings = state.settings
@@ -1262,31 +1282,6 @@ private fun ShutterbeamScreen(
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Demo Camera Feed (Animated Person)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
-                                Text(
-                                    "Synthetic moving scene for testing on Android Emulator",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RxTextSecondary,
-                                )
-                            }
-                            Switch(
-                                checked = settings.demoFeedEnabled,
-                                onCheckedChange = onToggleDemoFeed,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = RxRed,
-                                ),
-                            )
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
-
                         OutlinedTextField(
                             value = cameraPkgInput,
                             onValueChange = {
@@ -1298,21 +1293,30 @@ private fun ShutterbeamScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onTestLaunchCamera,
+                            border = BorderStroke(1.dp, RxBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Test Launch Camera")
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = onTestLaunchCamera,
-                                border = BorderStroke(1.dp, RxBorder),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Test Camera")
-                            }
                             Button(
                                 onClick = onCalibrateShutter,
                                 enabled = a11yConnected,
                                 colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Calibrate Tap")
+                                Text("Calibrate Shutter")
+                            }
+                            OutlinedButton(
+                                onClick = onCalibrateFlip,
+                                enabled = a11yConnected,
+                                border = BorderStroke(1.dp, RxBorder),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Calibrate Flip")
                             }
                         }
 
@@ -1323,9 +1327,9 @@ private fun ShutterbeamScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-detect shutter button", color = RxTextPrimary)
+                                Text("Auto-detect camera buttons", color = RxTextPrimary)
                                 Text(
-                                    "Falls back to tap (${(settings.portraitTapXFrac * 100).roundToInt()}%, ${(settings.portraitTapYFrac * 100).roundToInt()}%)",
+                                    "Fallback taps: Shutter (${(settings.portraitTapXFrac * 100).roundToInt()}%, ${(settings.portraitTapYFrac * 100).roundToInt()}%) · Flip (${(settings.switchPortraitTapXFrac * 100).roundToInt()}%, ${(settings.switchPortraitTapYFrac * 100).roundToInt()}%)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = RxTextSecondary,
                                 )
@@ -1341,12 +1345,22 @@ private fun ShutterbeamScreen(
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+                        Text(
+                            text = if (projectionRunning) {
+                                "High-FPS Mode armed — stays ready across sessions and pauses automatically when Camera closes."
+                            } else {
+                                "High-FPS Mode (MediaProjection) captures full 60Hz frames whenever the phone camera is open and stays armed in standby between shots."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (projectionRunning) RxActiveGreen else RxTextSecondary,
+                        )
+                        Spacer(Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = onToggleHighFps,
                             border = BorderStroke(1.dp, if (projectionRunning) RxActiveGreen else RxBorder),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (projectionRunning) "Stop High-FPS Stream (MediaProjection)" else "Optional: Boost to High-FPS (MediaProjection)")
+                            Text(if (projectionRunning) "Disarm High-FPS Mode (MediaProjection)" else "Arm High-FPS Mode (MediaProjection)")
                         }
                     }
                 }
@@ -1402,6 +1416,31 @@ private fun ShutterbeamScreen(
                             valueRange = 0.55f..1.0f,
                             colors = SliderDefaults.colors(thumbColor = RxRedBright, activeTrackColor = RxRed),
                         )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Keep watch backlight on", color = RxTextPrimary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Holds Pebble backlight on while camera feed is actively streaming",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.keepBacklightOn,
+                                onCheckedChange = onToggleKeepBacklight,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1433,11 +1472,12 @@ private fun WatchConnectionScreen(
             0 to "Max",
         )
     }
+    var showDevBridge by remember { mutableStateOf(bridgeEnabled) }
     Scaffold(
         containerColor = RxBgDark,
         topBar = {
             RxCoreTopBar(
-                title = "Watch & Dev Bridge",
+                title = "Watch Connection",
                 subtitle = "RxDev Pebble Core Hardware Link",
                 showBack = true,
                 onBack = onBack,
@@ -1473,61 +1513,73 @@ private fun WatchConnectionScreen(
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
 
-                        Row(
+                        TextButton(
+                            onClick = { showDevBridge = !showDevBridge },
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Pebble Emulator Bridge (Dev)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                            Text(
+                                text = if (showDevBridge) "Hide Developer Bridge" else "Developer Bridge (Emulator Testing)",
+                                color = RxTextSecondary,
+                            )
+                        }
+
+                        if (showDevBridge) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Pebble Emulator Bridge (Dev)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                    Text(
+                                        "Connect directly to Docker emery emulator",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RxTextSecondary,
+                                    )
+                                }
+                                Switch(
+                                    checked = bridgeEnabled,
+                                    onCheckedChange = onToggleBridge,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = RxRed,
+                                    ),
+                                )
+                            }
+                            if (bridgeEnabled) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = bridgeUrl,
+                                    onValueChange = onBridgeUrlChange,
+                                    label = { Text("Bridge URL") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(10.dp))
                                 Text(
-                                    "Connect directly to Docker emery emulator",
+                                    "Simulated BLE Bitrate Cap (matches phone ↔ watch speed)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = RxTextSecondary,
                                 )
-                            }
-                            Switch(
-                                checked = bridgeEnabled,
-                                onCheckedChange = onToggleBridge,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = RxRed,
-                                ),
-                            )
-                        }
-                        if (bridgeEnabled) {
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = bridgeUrl,
-                                onValueChange = onBridgeUrlChange,
-                                label = { Text("Bridge URL") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "Simulated BLE Bitrate Cap (matches phone ↔ watch speed)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RxTextSecondary,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                bleOptions.forEach { (bps, label) ->
-                                    FilterChip(
-                                        selected = bleThrottleBps == bps,
-                                        onClick = { onBleThrottleChange(bps) },
-                                        label = { Text(label) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = RxRed,
-                                            selectedLabelColor = Color.White,
-                                            containerColor = RxCharcoalElevated,
-                                            labelColor = RxTextSecondary,
-                                        ),
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    bleOptions.forEach { (bps, label) ->
+                                        FilterChip(
+                                            selected = bleThrottleBps == bps,
+                                            onClick = { onBleThrottleChange(bps) },
+                                            label = { Text(label) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = RxRed,
+                                                selectedLabelColor = Color.White,
+                                                containerColor = RxCharcoalElevated,
+                                                labelColor = RxTextSecondary,
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
                             }
                         }

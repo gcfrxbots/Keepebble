@@ -3,6 +3,7 @@ package com.keepebble.companion.shutterbeam
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -15,6 +16,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Display
@@ -36,8 +38,8 @@ import kotlin.coroutines.resume
 
 /**
  * Accessibility service enabling zero-prompt screen capture (Android 11+ takeScreenshot),
- * reliable background launching of Xiaomi Camera / stock camera apps, smart shutter button
- * auto-detection, saved Portrait/Landscape gesture tap fallback, and crosshair calibration.
+ * screen wake + stock camera launching (including lockscreen secure camera), smart
+ * shutter & front/back flip button detection, saved gesture tap fallback, and calibration.
  */
 class RxShutterAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -49,6 +51,10 @@ class RxShutterAccessibilityService : AccessibilityService() {
     private var reusableHeight: Int = 0
     private var calibrationView: View? = null
 
+    @Volatile
+    var activeForegroundPackage: String? = null
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -57,7 +63,12 @@ class RxShutterAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No passive event spam needed; inspection happens on-demand during shutter press.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            if (!pkg.isNullOrBlank()) {
+                activeForegroundPackage = pkg
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -71,30 +82,36 @@ class RxShutterAccessibilityService : AccessibilityService() {
         reusableBitmap = null
         reusableCanvas = null
         reusablePixels = null
+        activeForegroundPackage = null
         instance = null
         _isConnected.value = false
         super.onDestroy()
     }
 
+    fun isCameraInForeground(configuredPackage: String): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isInteractive) {
+            return false
+        }
+        val windowPkg = runCatching { rootInActiveWindow?.packageName?.toString() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        val pkg = (windowPkg ?: activeForegroundPackage).orEmpty().trim()
+        if (pkg.isEmpty()) return false
+        return matchesCameraPackage(pkg, configuredPackage)
+    }
+
     fun launchCameraApp(cameraPackage: String) {
-        launchCameraPackage(this, cameraPackage)
+        wakeScreenAndLaunchCamera(this, cameraPackage)
     }
 
     suspend fun triggerShutter(settings: ShutterbeamSettings): Boolean {
         if (settings.autoDetectShutter) {
             val root = runCatching { rootInActiveWindow }.getOrNull()
             if (root != null) {
-                val targetNode = findShutterNode(root)
-                if (targetNode != null) {
-                    val rect = Rect()
-                    targetNode.getBoundsInScreen(rect)
-                    if (!rect.isEmpty && rect.width() > 8 && rect.height() > 8) {
-                        val tapped = performTap(rect.exactCenterX(), rect.exactCenterY())
-                        if (tapped) return true
-                    }
-                    if (targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        return true
-                    }
+                val targetNode = findMatchingClickableNode(root, SHUTTER_KEYWORDS)
+                if (targetNode != null && clickOrTapNode(targetNode)) {
+                    return true
                 }
             }
         }
@@ -106,6 +123,37 @@ class RxShutterAccessibilityService : AccessibilityService() {
         val tapX = (if (isLandscape) settings.landscapeTapXFrac else settings.portraitTapXFrac) * w
         val tapY = (if (isLandscape) settings.landscapeTapYFrac else settings.portraitTapYFrac) * h
         return performTap(tapX, tapY)
+    }
+
+    suspend fun triggerSwitchCamera(settings: ShutterbeamSettings): Boolean {
+        if (settings.autoDetectShutter) {
+            val root = runCatching { rootInActiveWindow }.getOrNull()
+            if (root != null) {
+                val targetNode = findMatchingClickableNode(root, SWITCH_CAMERA_KEYWORDS)
+                if (targetNode != null && clickOrTapNode(targetNode)) {
+                    return true
+                }
+            }
+        }
+
+        val metrics = resources.displayMetrics
+        val w = metrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+        val isLandscape = w > h
+        val tapX = (if (isLandscape) settings.switchLandscapeTapXFrac else settings.switchPortraitTapXFrac) * w
+        val tapY = (if (isLandscape) settings.switchLandscapeTapYFrac else settings.switchPortraitTapYFrac) * h
+        return performTap(tapX, tapY)
+    }
+
+    private suspend fun clickOrTapNode(node: AccessibilityNodeInfo): Boolean {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() > 8 && rect.height() > 8) {
+            if (performTap(rect.exactCenterX(), rect.exactCenterY())) {
+                return true
+            }
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     suspend fun captureScreen(
@@ -173,7 +221,10 @@ class RxShutterAccessibilityService : AccessibilityService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun showCalibrationOverlay(onPicked: (isLandscape: Boolean, xFrac: Float, yFrac: Float) -> Unit) {
+    fun showCalibrationOverlay(
+        bannerText: String = "Tap the stock camera's Shutter button to save coordinates",
+        onPicked: (isLandscape: Boolean, xFrac: Float, yFrac: Float) -> Unit,
+    ) {
         mainHandler.post {
             removeCalibrationOverlay()
             val wm = getSystemService(WindowManager::class.java) ?: return@post
@@ -206,7 +257,7 @@ class RxShutterAccessibilityService : AccessibilityService() {
             )
 
             val banner = TextView(this).apply {
-                text = "Tap the stock camera's Shutter button to save coordinates"
+                text = bannerText
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#A52929"))
                 textSize = 15f
@@ -280,19 +331,22 @@ class RxShutterAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findShutterNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findMatchingClickableNode(
+        node: AccessibilityNodeInfo,
+        keywords: List<String>,
+    ): AccessibilityNodeInfo? {
         if (node.isClickable) {
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val text = node.text?.toString()?.lowercase().orEmpty()
-            val matches = SHUTTER_KEYWORDS.any { kw ->
+            val matches = keywords.any { kw ->
                 viewId.contains(kw) || desc.contains(kw) || text.contains(kw)
             }
             if (matches) return node
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val hit = findShutterNode(child)
+            val hit = findMatchingClickableNode(child, keywords)
             if (hit != null) return hit
         }
         return null
@@ -343,6 +397,18 @@ class RxShutterAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "RxShutterA11y"
         private val SMOOTH_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
+
+        private val COMMON_CAMERA_PACKAGES = setOf(
+            "com.android.camera",
+            "com.android.camera2",
+            "com.miui.camera",
+            "com.google.android.GoogleCamera",
+            "com.sec.android.app.camera",
+            "com.oplus.camera",
+            "com.oneplus.camera",
+            "net.sourceforge.opencamera",
+        )
+
         private val SHUTTER_KEYWORDS = listOf(
             "shutter",
             "capture_button",
@@ -353,12 +419,74 @@ class RxShutterAccessibilityService : AccessibilityService() {
             "camera_shutter",
         )
 
+        private val SWITCH_CAMERA_KEYWORDS = listOf(
+            "v9_camera_picker",
+            "camera_picker",
+            "switch_camera",
+            "flip_camera",
+            "front_back",
+            "camera_switch",
+            "toggle_camera",
+            "switch to front",
+            "switch to back",
+            "switch to rear",
+            "front camera",
+            "rear camera",
+            "rotate camera",
+            "selfie",
+        )
+
         @Volatile
         var instance: RxShutterAccessibilityService? = null
             private set
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        fun matchesCameraPackage(pkg: String, configuredPackage: String): Boolean {
+            if (pkg.isBlank()) return false
+            val configured = configuredPackage.trim()
+            if (configured.isNotEmpty() && pkg.equals(configured, ignoreCase = true)) return true
+            if (COMMON_CAMERA_PACKAGES.any { it.equals(pkg, ignoreCase = true) }) return true
+            return pkg.lowercase().contains(".camera")
+        }
+
+        @Suppress("DEPRECATION")
+        fun wakeScreenAndLaunchCamera(context: Context, cameraPackage: String): Boolean {
+            val appCtx = context.applicationContext
+            runCatching {
+                val pm = appCtx.getSystemService(PowerManager::class.java)
+                if (pm != null) {
+                    val wl = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                            PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                            PowerManager.ON_AFTER_RELEASE,
+                        "RxDevPebbleCore:ShutterbeamWake",
+                    )
+                    wl.acquire(3500L)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "WakeLock acquisition failed", err)
+            }
+
+            val km = appCtx.getSystemService(KeyguardManager::class.java)
+            if (km != null && km.isKeyguardLocked) {
+                val secureIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                }
+                val startedSecure = runCatching {
+                    appCtx.startActivity(secureIntent)
+                    true
+                }.getOrDefault(false)
+                if (startedSecure) return true
+            }
+
+            return launchCameraPackage(appCtx, cameraPackage)
+        }
 
         fun launchCameraPackage(context: Context, cameraPackage: String): Boolean {
             val pm = context.packageManager

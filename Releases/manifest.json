@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-17T21:55:59Z",
+    "updatedAtUtc":  "2026-12-17T22:17:20Z",
     "core":  {
-                 "versionCode":  2,
-                 "versionName":  "1.1.0",
+                 "versionCode":  3,
+                 "versionName":  "1.2.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "95d4850b31f4593688336f551bd3cf77fea01b1d0c1e37daf193845fc04585b4",
-                 "sizeBytes":  13298286,
-                 "notes":  "v1.1.0: High-FPS Shutterbeam streaming (256-color micro-dither, PAL4/SOLID compression, zero-stall pipeline)"
+                 "sha256":  "1490e3963e6aab2cc5565b4e1357bc8f14fafa155d4d7627377faac6c1068319",
+                 "sizeBytes":  13314702,
+                 "notes":  "v1.2.0: Wake phone + secure camera launch, Camera Closed detection, front/back flip + button guide, Keep Backlight On option, CODEC_PAL8 + zero-copy MediaProjection, removed demo dev clutter"
              },
     "watchapps":  [
                       {
@@ -34,15 +34,15 @@
                           "id":  "shutterbeam",
                           "name":  "Shutterbeam",
                           "watchappUuid":  "9d5b3f21-8c4e-4a7b-8d6f-2e9b4a8c3f02",
-                          "version":  "1.1.0",
+                          "version":  "1.2.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "shutterbeam.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/shutterbeam.pbw",
-                          "sha256":  "6d135332814e44e0a6e6c5f52ac33b8f1d01d8206b65b4d35d98843fc9bb025d",
-                          "sizeBytes":  12462,
-                          "notes":  "v1.1.0: 256-color micro-dither decoder, PAL4/PAL2/SOLID/PACK6 codecs, 3-6+ FPS streaming"
+                          "sha256":  "d3b41c61e49bbd5589ae953bf2a68e8d340e69fcfd6ab1a61aa9f4860fc04828",
+                          "sizeBytes":  14599,
+                          "notes":  "v1.2.0: Camera Closed icon screen, SELECT snap / Hold 3-2-1 timer / UP flip camera / DOWN icon button guide, Keep Backlight On hold, CODEC_PAL8 decoder"
                       }
                   ]
 }

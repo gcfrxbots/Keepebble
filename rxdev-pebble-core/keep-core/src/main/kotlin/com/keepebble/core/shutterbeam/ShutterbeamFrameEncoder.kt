@@ -39,6 +39,15 @@ class ShutterbeamFrameEncoder {
     private var prevColor256: Boolean = false
     private var frameCounter: Int = 0
 
+    // Reusable per-tile quantization scratch buffers (single-writer encoder)
+    private val scratchUniqCodes = IntArray(256)
+    private val scratchUniqCounts = IntArray(256)
+    private val scratchUniqR = IntArray(256)
+    private val scratchUniqG = IntArray(256)
+    private val scratchUniqB = IntArray(256)
+    private val scratchCodeToPal = IntArray(256)
+    private val scratchUniqueQuick = IntArray(9)
+
     fun reset() {
         sentTiles = null
         sentRgb = null
@@ -339,8 +348,8 @@ class ShutterbeamFrameEncoder {
             }
         }
 
-        // Analyze unique palette values in rawTile (up to 4 exact)
-        val unique = IntArray(5)
+        // Analyze unique palette values in rawTile (up to 8 exact)
+        val unique = scratchUniqueQuick
         var uniqueCount = 0
         for (b in rawTile) {
             val v = b.toInt() and 0xFF
@@ -352,10 +361,10 @@ class ShutterbeamFrameEncoder {
                 }
             }
             if (!found) {
-                if (uniqueCount < 5) {
+                if (uniqueCount < 9) {
                     unique[uniqueCount++] = v
                 } else {
-                    uniqueCount = 5
+                    uniqueCount = 9
                     break
                 }
             }
@@ -380,14 +389,21 @@ class ShutterbeamFrameEncoder {
             }
         }
 
-        // For rich tiles (>4 colors): use CODEC_PACKBITS if tiny (< pal4 size), else 4-color local palette
+        // For rich tiles (>4 colors): use CODEC_PACKBITS if strictly smaller than PAL4
         val pal4Size = 4 + (rawTile.size + 3) / 4
         if (rle.size <= pal4Size) {
             return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PACKBITS, rle)
         }
 
-        val pal4Quantized = encodePal4Quantized(rawTile, color256)
-        return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL4, pal4Quantized)
+        val (pal4Payload, pal4AvgErrSq) = encodePalNQuantized(rawTile, color256, k = 4)
+        if (pal4AvgErrSq > 650) {
+            val (pal8Payload, _) = encodePalNQuantized(rawTile, color256, k = 8)
+            if (rle.size <= pal8Payload.size) {
+                return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PACKBITS, rle)
+            }
+            return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL8, pal8Payload)
+        }
+        return buildTileRecord(tileIdx, ShutterbeamProtocol.CODEC_PAL4, pal4Payload)
     }
 
     private fun buildTileRecord(tileIdx: Int, codec: Int, payload: ByteArray): ByteArray {
@@ -457,13 +473,25 @@ class ShutterbeamFrameEncoder {
         return out
     }
 
-    private fun encodePal4Quantized(rawTile: ByteArray, color256: Boolean): ByteArray {
-        // Deduplicate tile colors + counts for fast weighted farthest-point 4-color selection
-        val uniqCodes = IntArray(rawTile.size)
-        val uniqCounts = IntArray(rawTile.size)
-        val uniqR = IntArray(rawTile.size)
-        val uniqG = IntArray(rawTile.size)
-        val uniqB = IntArray(rawTile.size)
+    private class QuantizedPalResult(
+        val payload: ByteArray,
+        val avgErrSq: Int,
+    ) {
+        operator fun component1(): ByteArray = payload
+        operator fun component2(): Int = avgErrSq
+    }
+
+    private fun encodePalNQuantized(
+        rawTile: ByteArray,
+        color256: Boolean,
+        k: Int,
+    ): QuantizedPalResult {
+        val uniqCodes = scratchUniqCodes
+        val uniqCounts = scratchUniqCounts
+        val uniqR = scratchUniqR
+        val uniqG = scratchUniqG
+        val uniqB = scratchUniqB
+        val codeToPalIdx = scratchCodeToPal
         var uniqLen = 0
 
         for (b in rawTile) {
@@ -494,12 +522,12 @@ class ShutterbeamFrameEncoder {
             if (uniqCounts[i] > uniqCounts[seed0]) seed0 = i
         }
 
-        val centers = IntArray(4) { seed0 }
+        val centers = IntArray(k) { seed0 }
         val minDist = IntArray(uniqLen) { i ->
             perceptualSq(uniqR[i], uniqG[i], uniqB[i], uniqR[seed0], uniqG[seed0], uniqB[seed0])
         }
 
-        for (k in 1 until 4) {
+        for (cIdx in 1 until k) {
             var bestIdx = 0
             var bestScore = -1L
             for (i in 0 until uniqLen) {
@@ -509,7 +537,7 @@ class ShutterbeamFrameEncoder {
                     bestIdx = i
                 }
             }
-            centers[k] = bestIdx
+            centers[cIdx] = bestIdx
             val cr = uniqR[bestIdx]
             val cg = uniqG[bestIdx]
             val cb = uniqB[bestIdx]
@@ -519,21 +547,21 @@ class ShutterbeamFrameEncoder {
             }
         }
 
-        // One Lloyd medoid refinement pass so dense clusters sit cleanly at centroids
-        val sumR = IntArray(4)
-        val sumG = IntArray(4)
-        val sumB = IntArray(4)
-        val sumW = IntArray(4)
+        // One Lloyd medoid refinement pass
+        val sumR = IntArray(k)
+        val sumG = IntArray(k)
+        val sumB = IntArray(k)
+        val sumW = IntArray(k)
         for (i in 0 until uniqLen) {
             val w = uniqCounts[i]
             var bestK = 0
             var bestD = Int.MAX_VALUE
-            for (k in 0 until 4) {
-                val c = centers[k]
+            for (cIdx in 0 until k) {
+                val c = centers[cIdx]
                 val d = perceptualSq(uniqR[i], uniqG[i], uniqB[i], uniqR[c], uniqG[c], uniqB[c])
                 if (d < bestD) {
                     bestD = d
-                    bestK = k
+                    bestK = cIdx
                 }
             }
             sumR[bestK] += uniqR[i] * w
@@ -542,16 +570,16 @@ class ShutterbeamFrameEncoder {
             sumW[bestK] += w
         }
 
-        val paletteCodes = IntArray(4)
-        val palR = IntArray(4)
-        val palG = IntArray(4)
-        val palB = IntArray(4)
-        for (k in 0 until 4) {
-            if (sumW[k] > 0) {
-                val mr = sumR[k] / sumW[k]
-                val mg = sumG[k] / sumW[k]
-                val mb = sumB[k] / sumW[k]
-                var bestI = centers[k]
+        val paletteCodes = IntArray(k)
+        val palR = IntArray(k)
+        val palG = IntArray(k)
+        val palB = IntArray(k)
+        for (cIdx in 0 until k) {
+            if (sumW[cIdx] > 0) {
+                val mr = sumR[cIdx] / sumW[cIdx]
+                val mg = sumG[cIdx] / sumW[cIdx]
+                val mb = sumB[cIdx] / sumW[cIdx]
+                var bestI = centers[cIdx]
                 var bestD = Int.MAX_VALUE
                 for (i in 0 until uniqLen) {
                     val d = perceptualSq(uniqR[i], uniqG[i], uniqB[i], mr, mg, mb)
@@ -560,44 +588,70 @@ class ShutterbeamFrameEncoder {
                         bestI = i
                     }
                 }
-                paletteCodes[k] = uniqCodes[bestI]
-                palR[k] = uniqR[bestI]
-                palG[k] = uniqG[bestI]
-                palB[k] = uniqB[bestI]
+                paletteCodes[cIdx] = uniqCodes[bestI]
+                palR[cIdx] = uniqR[bestI]
+                palG[cIdx] = uniqG[bestI]
+                palB[cIdx] = uniqB[bestI]
             } else {
-                val c = centers[k]
-                paletteCodes[k] = uniqCodes[c]
-                palR[k] = uniqR[c]
-                palG[k] = uniqG[c]
-                palB[k] = uniqB[c]
+                val c = centers[cIdx]
+                paletteCodes[cIdx] = uniqCodes[c]
+                palR[cIdx] = uniqR[c]
+                palG[cIdx] = uniqG[c]
+                palB[cIdx] = uniqB[c]
             }
         }
 
-        // Lookup table from each unique code index -> 2-bit palette index (0..3)
-        val codeToPalIdx = IntArray(256)
+        var totalErrSq = 0L
         for (i in 0 until uniqLen) {
             var bestK = 0
             var bestD = Int.MAX_VALUE
-            for (k in 0 until 4) {
-                val d = perceptualSq(uniqR[i], uniqG[i], uniqB[i], palR[k], palG[k], palB[k])
+            for (cIdx in 0 until k) {
+                val d = perceptualSq(uniqR[i], uniqG[i], uniqB[i], palR[cIdx], palG[cIdx], palB[cIdx])
                 if (d < bestD) {
                     bestD = d
-                    bestK = k
+                    bestK = cIdx
                 }
             }
             codeToPalIdx[uniqCodes[i]] = bestK
+            totalErrSq += (bestD / 10L) * uniqCounts[i].toLong()
+        }
+        val avgErrSq = (totalErrSq / rawTile.size.coerceAtLeast(1)).toInt()
+
+        if (k == 8) {
+            val packedLen = (rawTile.size * 3 + 7) / 8
+            val out = ByteArray(8 + packedLen)
+            for (cIdx in 0 until 8) {
+                out[cIdx] = paletteCodes[cIdx].toByte()
+            }
+            var acc = 0
+            var bits = 0
+            var outIdx = 8
+            for (b in rawTile) {
+                val idx = codeToPalIdx[b.toInt() and 0xFF] and 0x07
+                acc = (acc shl 3) or idx
+                bits += 3
+                if (bits >= 8) {
+                    bits -= 8
+                    out[outIdx++] = ((acc ushr bits) and 0xFF).toByte()
+                    acc = acc and ((1 shl bits) - 1)
+                }
+            }
+            if (bits > 0) {
+                out[outIdx] = ((acc shl (8 - bits)) and 0xFF).toByte()
+            }
+            return QuantizedPalResult(out, avgErrSq)
         }
 
         val packedLen = (rawTile.size + 3) / 4
         val out = ByteArray(4 + packedLen)
-        for (k in 0 until 4) {
-            out[k] = paletteCodes[k].toByte()
+        for (cIdx in 0 until 4) {
+            out[cIdx] = paletteCodes[cIdx].toByte()
         }
         var shift = 6
         var acc = 0
         var outIdx = 4
         for (b in rawTile) {
-            val idx = codeToPalIdx[b.toInt() and 0xFF]
+            val idx = codeToPalIdx[b.toInt() and 0xFF] and 0x03
             acc = acc or (idx shl shift)
             shift -= 2
             if (shift < 0) {
@@ -609,7 +663,7 @@ class ShutterbeamFrameEncoder {
         if (shift != 6) {
             out[outIdx] = acc.toByte()
         }
-        return out
+        return QuantizedPalResult(out, avgErrSq)
     }
 
     companion object {
@@ -849,6 +903,26 @@ class ShutterbeamFrameEncoder {
                     if (idx >= expectedLen) break
                     out[idx++] = encoded[(b ushr shift) and 0x03]
                 }
+            }
+            return out
+        }
+
+        fun pal8Decode(encoded: ByteArray, expectedLen: Int): ByteArray {
+            val out = ByteArray(expectedLen)
+            if (encoded.size < 8) return out
+            var acc = 0
+            var bits = 0
+            var inPos = 8
+            var idx = 0
+            while (idx < expectedLen) {
+                while (bits < 3 && inPos < encoded.size) {
+                    acc = (acc shl 8) or (encoded[inPos++].toInt() and 0xFF)
+                    bits += 8
+                }
+                if (bits < 3) break
+                bits -= 3
+                out[idx++] = encoded[(acc ushr bits) and 0x07]
+                acc = acc and ((1 shl bits) - 1)
             }
             return out
         }

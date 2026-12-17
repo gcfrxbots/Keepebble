@@ -146,7 +146,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
         done = (flags & FLAG_LAST_CHUNK) != 0;
       }
       if (done && s_frame_cb) {
-        s_frame_cb(true);
+        s_frame_cb(true, (flags & FLAG_KEEP_BACKLIGHT) != 0);
       }
       break;
     }
@@ -238,6 +238,11 @@ void comm_send_set_preset(uint8_t preset) {
 void comm_send_frame_ack(uint16_t frame_id) {
   OutboxItem item = { .msg_type = MSG_W2P_FRAME_ACK, .arg8 = 0, .frame_id = frame_id, .retries_left = 0 };
   enqueue_msg(&item, false);
+}
+
+void comm_send_switch_camera(void) {
+  OutboxItem item = { .msg_type = MSG_W2P_SWITCH_CAMERA, .arg8 = 0, .frame_id = 0, .retries_left = 2 };
+  enqueue_msg(&item, true);
 }
 
 void comm_send_stop(void) {

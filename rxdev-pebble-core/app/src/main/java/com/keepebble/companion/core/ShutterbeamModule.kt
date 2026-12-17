@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.keepebble.companion.pebble.EmulatorBridgeClient
 import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
-import com.keepebble.companion.shutterbeam.DemoCameraFeedGenerator
 import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
 import com.keepebble.companion.shutterbeam.ShutterbeamMediaProjectionService
 import com.keepebble.companion.shutterbeam.ShutterbeamPreferences
@@ -45,8 +44,9 @@ data class ShutterbeamUiState(
 
 /**
  * Shutterbeam module hosted inside RxDev Pebble Core.
- * Streams live phone screen / demo viewfinder frames to Pebble Time 2 (emery) and
- * triggers the stock Xiaomi Camera shutter via Accessibility gestures.
+ * Wakes the phone, launches the stock camera app, streams live viewfinder frames
+ * (using PAL8/PAL4/256-color compression), pauses with a "Camera Closed" watch screen
+ * when the camera closes, and triggers shutter + front/back camera flips.
  */
 class ShutterbeamModule(
     context: Context,
@@ -57,7 +57,6 @@ class ShutterbeamModule(
 
     private val appContext = context.applicationContext
     private val encoder = ShutterbeamFrameEncoder()
-    private val demoFeed = DemoCameraFeedGenerator()
     private val sendMutex = Mutex()
 
     private var streamJob: Job? = null
@@ -67,6 +66,10 @@ class ShutterbeamModule(
     private var pendingShutterAbortId: Long = 0L
     @Volatile
     private var shutterPauseUntilMs: Long = 0L
+    @Volatile
+    private var cameraLaunchGraceUntilMs: Long = 0L
+    @Volatile
+    private var cameraClosedNotified: Boolean = false
 
     override val id: String = MODULE_ID
     override val watchappUuid: UUID = ShutterbeamProtocol.WATCHAPP_UUID
@@ -97,9 +100,9 @@ class ShutterbeamModule(
         if (!isReadyForWatch()) return
         activeWatch = watch
         val st = prefs.load()
-        if (!st.demoFeedEnabled) {
-            RxShutterAccessibilityService.launchCameraPackage(appContext, st.cameraPackage)
-        }
+        cameraLaunchGraceUntilMs = System.currentTimeMillis() + CAMERA_LAUNCH_GRACE_MS
+        cameraClosedNotified = false
+        RxShutterAccessibilityService.wakeScreenAndLaunchCamera(appContext, st.cameraPackage)
         startStreamingLoop(watch)
     }
 
@@ -121,9 +124,9 @@ class ShutterbeamModule(
                     updateSettings { it.copy(preset = watchPreset.coerceIn(0, 3)) }
                 }
                 val latest = prefs.load()
-                if (!latest.demoFeedEnabled) {
-                    RxShutterAccessibilityService.launchCameraPackage(appContext, latest.cameraPackage)
-                }
+                cameraLaunchGraceUntilMs = System.currentTimeMillis() + CAMERA_LAUNCH_GRACE_MS
+                cameraClosedNotified = false
+                RxShutterAccessibilityService.wakeScreenAndLaunchCamera(appContext, latest.cameraPackage)
                 encoder.reset()
                 startStreamingLoop(watch ?: activeWatch)
             }
@@ -134,13 +137,13 @@ class ShutterbeamModule(
                 encoder.reset()
             }
 
-            ShutterbeamProtocol.MSG_W2P_FRAME_ACK -> {
-                // Fire-and-forget streaming no longer blocks on watch-to-phone ACKs.
-            }
-
             ShutterbeamProtocol.MSG_W2P_SHUTTER -> {
                 val timerSec = data.getUInt(ShutterbeamProtocol.KEY_TIMER_SEC)?.toInt() ?: 0
                 handleShutterRequest(timerSec, watch ?: activeWatch)
+            }
+
+            ShutterbeamProtocol.MSG_W2P_SWITCH_CAMERA -> {
+                handleSwitchCameraRequest(watch ?: activeWatch)
             }
 
             ShutterbeamProtocol.MSG_W2P_STOP -> {
@@ -160,7 +163,9 @@ class ShutterbeamModule(
 
     fun testLaunchCamera(): Boolean {
         val pkg = prefs.load().cameraPackage
-        return RxShutterAccessibilityService.launchCameraPackage(appContext, pkg)
+        cameraLaunchGraceUntilMs = System.currentTimeMillis() + CAMERA_LAUNCH_GRACE_MS
+        cameraClosedNotified = false
+        return RxShutterAccessibilityService.wakeScreenAndLaunchCamera(appContext, pkg)
     }
 
     fun triggerShutterFromPhone(): Job = scope.launch {
@@ -181,6 +186,14 @@ class ShutterbeamModule(
         } finally {
             runCatching { sender.close() }
         }
+    }
+
+    private fun isCameraOpen(settings: ShutterbeamSettings): Boolean {
+        if (System.currentTimeMillis() < cameraLaunchGraceUntilMs) {
+            return true
+        }
+        val a11y = RxShutterAccessibilityService.instance ?: return true
+        return a11y.isCameraInForeground(settings.cameraPackage)
     }
 
     private fun startStreamingLoop(targetWatch: WatchIdentifier?) {
@@ -212,6 +225,34 @@ class ShutterbeamModule(
                     }
 
                     val settings = prefs.load()
+
+                    if (!isCameraOpen(settings)) {
+                        if (!cameraClosedNotified) {
+                            cameraClosedNotified = true
+                            encoder.reset()
+                            smoothedFps = 0f
+                            sendStatus(
+                                status = ShutterbeamProtocol.STATUS_CAMERA_CLOSED,
+                                message = "Camera Closed",
+                                targetWatch = targetWatch,
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    fps = 0f,
+                                    captureSourceLabel = "Camera Closed",
+                                    lastStatusNote = "Camera closed on phone — press SELECT on watch to reopen",
+                                )
+                            }
+                        }
+                        delay(250L)
+                        continue
+                    }
+
+                    if (cameraClosedNotified) {
+                        cameraClosedNotified = false
+                        encoder.reset()
+                    }
+
                     val preset = settings.preset.toUByte()
                     val gray2Bit = (preset == ShutterbeamProtocol.PRESET_TURBO_GRAY)
                     val hiRes = when (preset) {
@@ -227,10 +268,10 @@ class ShutterbeamModule(
                     if (pixels == null) {
                         val a11yReady = RxShutterAccessibilityService.isConnected.value
                         val projReady = ShutterbeamMediaProjectionService.isRunning.value
-                        if (!settings.demoFeedEnabled && !a11yReady && !projReady) {
+                        if (!a11yReady && !projReady) {
                             sendStatus(
                                 status = ShutterbeamProtocol.STATUS_SETUP_REQUIRED,
-                                message = "Enable Shutterbeam Accessibility in Core",
+                                message = "Enable Accessibility in Core",
                                 targetWatch = targetWatch,
                             )
                             _uiState.update {
@@ -306,13 +347,17 @@ class ShutterbeamModule(
                                 sentOk = false
                                 break
                             }
+                            val wireFlags = if (settings.keepBacklightOn) {
+                                chunk.flags or ShutterbeamProtocol.FLAG_KEEP_BACKLIGHT
+                            } else {
+                                chunk.flags
+                            }
                             val dict: PebbleDictionary = mapOf(
                                 ShutterbeamProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(
                                     ShutterbeamProtocol.MSG_P2W_TILE_CHUNK,
                                 ),
                                 ShutterbeamProtocol.KEY_FRAME_ID to PebbleDictionaryItem.UInt16(encoded.frameId),
-                                ShutterbeamProtocol.KEY_FLAGS to PebbleDictionaryItem.UInt8(chunk.flags),
-                                ShutterbeamProtocol.KEY_PRESET to PebbleDictionaryItem.UInt8(preset),
+                                ShutterbeamProtocol.KEY_FLAGS to PebbleDictionaryItem.UInt8(wireFlags),
                                 ShutterbeamProtocol.KEY_TILE_DATA to PebbleDictionaryItem.Bytes(chunk.data),
                             )
                             if (!sendDict(sender, dict, targetWatch)) {
@@ -366,6 +411,7 @@ class ShutterbeamModule(
     private fun stopStreamingLoop() {
         streamJob?.cancel()
         streamJob = null
+        cameraClosedNotified = false
         _uiState.update { it.copy(streaming = false, fps = 0f, captureSourceLabel = "Standby") }
     }
 
@@ -374,9 +420,6 @@ class ShutterbeamModule(
         targetW: Int,
         targetH: Int,
     ): Pair<IntArray?, String> {
-        if (settings.demoFeedEnabled) {
-            return demoFeed.renderFrame(targetW, targetH) to "Demo Animated Feed"
-        }
         val projection = ShutterbeamMediaProjectionService.instance
         if (projection != null && ShutterbeamMediaProjectionService.isRunning.value) {
             val px = projection.captureLatestPixels(targetW, targetH, settings.cropTopFrac, settings.cropBottomFrac)
@@ -399,12 +442,7 @@ class ShutterbeamModule(
         }
 
         val settings = prefs.load()
-        val triggered = if (settings.demoFeedEnabled) {
-            demoFeed.triggerFlash()
-            true
-        } else {
-            RxShutterAccessibilityService.instance?.triggerShutter(settings) ?: false
-        }
+        val triggered = RxShutterAccessibilityService.instance?.triggerShutter(settings) ?: false
 
         _uiState.update {
             it.copy(
@@ -417,6 +455,27 @@ class ShutterbeamModule(
             status = if (triggered) ShutterbeamProtocol.STATUS_SNAPPED else ShutterbeamProtocol.STATUS_SETUP_REQUIRED,
             message = if (triggered) "Snap!" else "Enable Accessibility",
             opcode = ShutterbeamProtocol.MSG_P2W_SHUTTER_ACK,
+            targetWatch = targetWatch,
+        )
+    }
+
+    private suspend fun handleSwitchCameraRequest(targetWatch: WatchIdentifier?) {
+        pendingShutterAbortId++
+        shutterPauseUntilMs = System.currentTimeMillis() + 450L
+
+        val settings = prefs.load()
+        val switched = RxShutterAccessibilityService.instance?.triggerSwitchCamera(settings) ?: false
+        encoder.reset()
+
+        _uiState.update {
+            it.copy(
+                lastStatusNote = if (switched) "Switched front/back camera" else "Flip button not found — tap Calibrate Flip",
+            )
+        }
+
+        sendStatus(
+            status = if (switched) ShutterbeamProtocol.STATUS_STREAMING else ShutterbeamProtocol.STATUS_SETUP_REQUIRED,
+            message = if (switched) "Camera switched" else "Flip btn not found",
             targetWatch = targetWatch,
         )
     }
@@ -475,12 +534,12 @@ class ShutterbeamModule(
 
     private fun buildSummary(state: ShutterbeamUiState): PebbleModuleSummary {
         val settings = state.settings
-        val captureReady = settings.demoFeedEnabled ||
-            RxShutterAccessibilityService.isConnected.value ||
+        val captureReady = RxShutterAccessibilityService.isConnected.value ||
             ShutterbeamMediaProjectionService.isRunning.value
 
         val (status, label) = when {
             !settings.enabled -> ModuleStatus.PAUSED to "Paused"
+            state.captureSourceLabel == "Camera Closed" && state.streaming -> ModuleStatus.PAUSED to "Camera Closed"
             state.streaming -> ModuleStatus.SYNCING to "Streaming"
             !captureReady -> ModuleStatus.SETUP_REQUIRED to "Setup Required"
             else -> ModuleStatus.ACTIVE to "Active"
@@ -488,10 +547,10 @@ class ShutterbeamModule(
 
         val metric = when {
             !settings.enabled -> "Watch routing paused in Core"
+            state.captureSourceLabel == "Camera Closed" && state.streaming -> "Camera closed on phone · SELECT on watch to reopen"
             state.streaming && state.fps > 0.05f ->
                 "${"%.1f".format(state.fps)} FPS · ${state.lastFrameBytes} B · ${state.captureSourceLabel}"
-            settings.demoFeedEnabled -> "Demo Animated Person Feed ready"
-            !captureReady -> "Enable Accessibility Service for zero-prompt capture"
+            !captureReady -> "Enable Accessibility Service for auto camera & shutter"
             else -> "Ready · ${ShutterbeamProtocol.presetLabel(settings.preset.toUByte())}"
         }
 
@@ -511,5 +570,6 @@ class ShutterbeamModule(
     companion object {
         const val MODULE_ID = "shutterbeam"
         private const val TAG = "ShutterbeamModule"
+        private const val CAMERA_LAUNCH_GRACE_MS = 3000L
     }
 }

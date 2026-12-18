@@ -7,6 +7,29 @@
 static Window *s_window = NULL;
 static Layer *s_canvas_layer = NULL;
 
+static const uint16_t k_range_steps[] = { 150, 400, 800, 1600, 3200, 6400, 12000 };
+#define NUM_RANGE_STEPS ((int)(sizeof(k_range_steps) / sizeof(k_range_steps[0])))
+static bool s_manual_zoom = false;
+
+static void trigger_soft_tick_vibe(void) {
+  static const uint32_t segs[] = { 15 };
+  vibes_enqueue_custom_pattern((VibePattern){ .durations = segs, .num_segments = 1 });
+}
+
+static int find_range_index(uint16_t current_m) {
+  int best_idx = 1;
+  int32_t best_diff = 100000;
+  for (int i = 0; i < NUM_RANGE_STEPS; i++) {
+    int32_t d = (int32_t)k_range_steps[i] - (int32_t)current_m;
+    if (d < 0) d = -d;
+    if (d < best_diff) {
+      best_diff = d;
+      best_idx = i;
+    }
+  }
+  return best_idx;
+}
+
 static bool use_phone_heading(const ClairvoyanceState *st) {
   if (st->heading_mode == HEADING_PHONE && st->has_phone_heading) {
     return true;
@@ -36,6 +59,9 @@ static void compass_heading_cb(CompassHeadingData heading) {
 
 static void on_phone_data_cb(void) {
   ClairvoyanceState *st = poi_store_get();
+  if (!s_manual_zoom) {
+    compass_ui_sync_range(st->range_m);
+  }
   if (use_phone_heading(st)) {
     compass_ui_set_heading(st->phone_heading_deg, false);
   }
@@ -56,6 +82,34 @@ static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
   comm_send_refresh();
 }
 
+static void up_click_cb(ClickRecognizerRef recognizer, void *context) {
+  (void)recognizer;
+  (void)context;
+  int idx = find_range_index(compass_ui_get_target_range());
+  if (idx + 1 < NUM_RANGE_STEPS) {
+    idx++;
+  }
+  s_manual_zoom = true;
+  uint16_t next_m = k_range_steps[idx];
+  trigger_soft_tick_vibe();
+  compass_ui_animate_range(next_m, 1);
+  comm_send_set_range(next_m);
+}
+
+static void down_click_cb(ClickRecognizerRef recognizer, void *context) {
+  (void)recognizer;
+  (void)context;
+  int idx = find_range_index(compass_ui_get_target_range());
+  if (idx > 0) {
+    idx--;
+  }
+  s_manual_zoom = true;
+  uint16_t next_m = k_range_steps[idx];
+  trigger_soft_tick_vibe();
+  compass_ui_animate_range(next_m, -1);
+  comm_send_set_range(next_m);
+}
+
 static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
@@ -65,7 +119,9 @@ static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
 
 static void click_config_provider(void *context) {
   (void)context;
+  window_single_click_subscribe(BUTTON_ID_UP, up_click_cb);
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click_cb);
+  window_single_click_subscribe(BUTTON_ID_DOWN, down_click_cb);
   window_single_click_subscribe(BUTTON_ID_BACK, back_click_cb);
 }
 
@@ -96,17 +152,19 @@ static void init(void) {
   compass_service_subscribe(compass_heading_cb);
 
   s_window = window_create();
-  window_set_background_color(s_window, GColorWhite);
+  window_set_background_color(s_window, GColorFromRGB(0xFF, 0xFF, 0xAA));
   window_set_click_config_provider(s_window, click_config_provider);
   window_set_window_handlers(s_window, (WindowHandlers){
     .load = window_load,
     .unload = window_unload,
   });
   window_stack_push(s_window, true);
+  light_enable(true);
   comm_send_start();
 }
 
 static void deinit(void) {
+  light_enable(false);
   compass_service_unsubscribe();
   comm_send_stop();
   comm_deinit();

@@ -13,3 +13,4 @@ void comm_set_callbacks(ClairvoyanceDataCb data_cb, ClairvoyanceHeadingCb headin
 void comm_send_start(void);
 void comm_send_refresh(void);
 void comm_send_stop(void);
+void comm_send_set_range(uint16_t range_m);

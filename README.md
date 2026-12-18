@@ -80,11 +80,11 @@ Keepebble/
 
 ## Clairvoyance Watchapp (`clairvoyance-app/`, UUID `a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003`)
 
-- **Skyrim HUD Compass:** Horizontal compass rule across `emery` (`200×228`) with smooth 30 FPS scrolling cardinal ticks (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), accented `N`, and a center reticle.
-- **Distance-Scaled Landmarks:** Slices 64 Skyrim-style icons from a 24×24 64-color atlas (`12px–30px` depending on proximity). When a landmark passes within `±12°` of center, its name (top) and imperial distance (`ft` under 1/4 mile, `mi` at or above 1/4 mile) render in **Dragonwick** bold.
-- **Google Maps Places + Speed Scaling:** Automatically expands search range as you speed up (`Foot` 500 m, `Bike` 1.6 km, `Car` 4.8 km, `Highway` 12 km) and selects up to `maxPois` (`3–12`, default `8`) landmarks so the compass stays readable. Supports free OpenStreetMap Overpass fallback if no Google Maps API key is configured.
+- **Skyrim HUD Compass:** Warm parchment-toned horizontal compass across `emery` (`200×228`) with smooth 30 FPS scrolling zoomed-in (`±35°`) cardinal ticks (`N`, `NE`, `E`, ...), accented `N`, always-on backlight while active, and clean Pebble sans-serif (`Gothic`) typography.
+- **Distance-Scaled Landmarks:** Slices 64 Skyrim-style icons from a `32×32` 64-color atlas (`22px–44px` depending on proximity). When a landmark passes within `±9°` of center, its imperial distance (`ft` / `mi`) appears **above** the compass and its name **underneath**.
+- **Google Maps Places + Dynamic Zoom & Speed Scaling:** Automatically adapts search range by travel speed (`Foot` 500 m, `Bike` 1.6 km, `Car` 4.8 km, `Highway` 12 km) and lets you manually zoom scale on the watch (`150 m – 12 km`). Supports free OpenStreetMap Overpass multi-mirror failover if no Google Maps API key is configured.
 - **Smooth Zero-Hassle Compass:** Defaults to Watch Compass (60 Hz sensor fusion + Android `GeomagneticField` true-north declination) without nagging re-calibration modals, with optional `Auto (Car)` (>15 mph phone sensor switch) and `Phone` heading modes.
-- **Watch Controls:** **Select** forces a fresh POI lookup/reshuffle; **Up / Down** adjusts `maxPois`; **Back** exits.
+- **Watch Controls:** **Up / Down** scales search distance out/in with smooth icon zoom animation; **Select** forces a fresh POI lookup/reshuffle; **Back** exits.
 
 ---
 

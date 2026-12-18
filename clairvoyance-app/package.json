@@ -1,7 +1,7 @@
 {
   "name": "clairvoyance",
   "author": "RxDev",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "keywords": [
     "clairvoyance-app",
     "compass",
@@ -44,24 +44,6 @@
           "type": "bitmap",
           "name": "IMAGE_POI_ATLAS",
           "file": "images/poi_atlas.png"
-        },
-        {
-          "type": "font",
-          "name": "FONT_DRAGONWICK_22",
-          "file": "fonts/dragonwick-fg.ttf",
-          "characterRegex": "[ -~]"
-        },
-        {
-          "type": "font",
-          "name": "FONT_DRAGONWICK_18",
-          "file": "fonts/dragonwick-fg.ttf",
-          "characterRegex": "[ -~]"
-        },
-        {
-          "type": "font",
-          "name": "FONT_DRAGONWICK_14",
-          "file": "fonts/dragonwick-fg.ttf",
-          "characterRegex": "[ -~]"
         }
       ]
     }

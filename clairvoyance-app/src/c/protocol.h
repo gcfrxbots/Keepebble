@@ -19,6 +19,7 @@
 #define MSG_W2P_START     1
 #define MSG_W2P_REFRESH   2
 #define MSG_W2P_STOP      3
+#define MSG_W2P_SET_RANGE 4
 
 // Phone -> Watch opcodes
 #define MSG_P2W_POI_BATCH 10

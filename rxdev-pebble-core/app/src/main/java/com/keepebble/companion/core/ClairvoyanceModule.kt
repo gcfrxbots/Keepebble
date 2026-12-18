@@ -107,8 +107,14 @@ class ClairvoyanceModule(
     private var cachedCandidates: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
     @Volatile
     private var selectedPois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
+    @Volatile
+    private var manualRangeMeters: Int? = null
+    @Volatile
+    private var lastFetchedRadiusMeters: Int = 0
     private var persistentSender: DefaultPebbleSender? = null
     private var fetchJob: Job? = null
+
+    private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -205,6 +211,11 @@ class ClairvoyanceModule(
                 }
             }
             ClairvoyanceProtocol.MSG_W2P_STOP -> stopCompassSession()
+            ClairvoyanceProtocol.MSG_W2P_SET_RANGE -> {
+                val requested = data.getUInt(ClairvoyanceProtocol.KEY_RANGE_M)?.toInt() ?: return
+                manualRangeMeters = if (requested <= 0) null else requested.coerceIn(100, 15_000)
+                applyRangeChange(effectiveRadiusMeters())
+            }
         }
     }
 
@@ -271,6 +282,8 @@ class ClairvoyanceModule(
 
     private fun stopCompassSession() {
         watchOpen = false
+        manualRangeMeters = null
+        lastFetchedRadiusMeters = 0
         fetchJob?.cancel()
         fetchJob = null
         headingTracker.stop()
@@ -312,9 +325,10 @@ class ClairvoyanceModule(
         syncHeadingTrackerState(prefs.load())
 
         val settings = prefs.load()
+        val activeRadius = effectiveRadiusMeters()
         val prevLoc = lastFetchLocation
         val movedMeters = if (prevLoc != null) prevLoc.distanceTo(location) else Float.MAX_VALUE
-        val minRefetchDist = (activeSpeedTier.radiusMeters * 0.30f).coerceAtLeast(60f)
+        val minRefetchDist = (activeRadius * 0.30f).coerceAtLeast(60f)
         val elapsedMs = now - lastFetchTimeMs
         val shouldFetch = forceFetch ||
             cachedCandidates.isEmpty() ||
@@ -340,17 +354,58 @@ class ClairvoyanceModule(
                 it.copy(
                     declinationDeg = decl,
                     currentSpeedTier = activeSpeedTier,
-                    searchRadiusMeters = activeSpeedTier.radiusMeters,
+                    searchRadiusMeters = activeRadius,
                     visiblePois = updatedPois,
                 )
             }
             sendStateAndPoisToWatch(
                 declinationDeg = decl,
-                rangeMeters = activeSpeedTier.radiusMeters,
+                rangeMeters = activeRadius,
                 tier = activeSpeedTier,
                 headingMode = settings.headingMode.toUByte(),
                 pois = updatedPois,
             )
+        }
+    }
+
+    private suspend fun applyRangeChange(targetRadius: Int) {
+        val loc = getBestLastKnownLocation() ?: lastFetchLocation
+        val decl = _uiState.value.declinationDeg
+        val settings = prefs.load()
+        if (loc != null && cachedCandidates.isNotEmpty() && targetRadius <= lastFetchedRadiusMeters) {
+            val withinRange = ClairvoyanceProtocol.recalculateRelative(
+                cachedCandidates,
+                loc.latitude,
+                loc.longitude,
+            ).filter { it.distanceMeters <= targetRadius }
+            val chosen = ClairvoyanceProtocol.selectRandomPois(withinRange, settings.maxPois)
+            selectedPois = chosen
+            _uiState.update {
+                it.copy(
+                    searchRadiusMeters = targetRadius,
+                    visiblePois = chosen,
+                    lastError = null,
+                )
+            }
+            if (watchOpen) {
+                sendStateAndPoisToWatch(
+                    declinationDeg = decl,
+                    rangeMeters = targetRadius,
+                    tier = activeSpeedTier,
+                    headingMode = settings.headingMode.toUByte(),
+                    pois = chosen,
+                )
+            }
+            return
+        }
+
+        if (loc != null) {
+            fetchJob?.cancel()
+            lastFetchLocation = loc
+            lastFetchTimeMs = System.currentTimeMillis()
+            fetchJob = scope.launch(Dispatchers.IO) {
+                fetchAndDispatchPois(loc, decl, activeSpeedTier, settings, radiusOverride = targetRadius)
+            }
         }
     }
 
@@ -359,7 +414,9 @@ class ClairvoyanceModule(
         decl: Int,
         tier: ClairvoyanceProtocol.SpeedTier,
         settings: ClairvoyanceSettings,
+        radiusOverride: Int? = null,
     ) {
+        val radius = radiusOverride ?: effectiveRadiusMeters()
         val apiKey = credentialStore.getGoogleMapsApiKey()
         val result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
         val sourceLabel: String
@@ -370,7 +427,7 @@ class ClairvoyanceModule(
                 apiKey = apiKey,
                 lat = location.latitude,
                 lon = location.longitude,
-                radiusMeters = tier.radiusMeters,
+                radiusMeters = radius,
                 maxResultCount = 20,
             )
         } else if (settings.useOsmFallback) {
@@ -378,8 +435,8 @@ class ClairvoyanceModule(
             result = placesClient.searchNearbyOsmOverpass(
                 lat = location.latitude,
                 lon = location.longitude,
-                radiusMeters = tier.radiusMeters,
-                limit = 24,
+                radiusMeters = radius,
+                limit = 32,
             )
         } else {
             sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
@@ -393,6 +450,7 @@ class ClairvoyanceModule(
         }
 
         result.onSuccess { candidates ->
+            lastFetchedRadiusMeters = radius
             cachedCandidates = candidates
             val chosen = ClairvoyanceProtocol.selectRandomPois(candidates, settings.maxPois)
             val relative = ClairvoyanceProtocol.recalculateRelative(chosen, location.latitude, location.longitude)
@@ -402,9 +460,9 @@ class ClairvoyanceModule(
                 it.copy(
                     declinationDeg = decl,
                     currentSpeedTier = tier,
-                    searchRadiusMeters = tier.radiusMeters,
+                    searchRadiusMeters = radius,
                     visiblePois = relative,
-                    lastFetchSource = "$sourceLabel (${tier.label})",
+                    lastFetchSource = "$sourceLabel (${ClairvoyanceProtocol.formatDistanceImperial(radius)})",
                     lastError = null,
                 )
             }
@@ -412,7 +470,7 @@ class ClairvoyanceModule(
             if (watchOpen) {
                 sendStateAndPoisToWatch(
                     declinationDeg = decl,
-                    rangeMeters = tier.radiusMeters,
+                    rangeMeters = radius,
                     tier = tier,
                     headingMode = settings.headingMode.toUByte(),
                     pois = relative,

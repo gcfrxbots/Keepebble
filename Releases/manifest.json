@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T14:42:46Z",
+    "updatedAtUtc":  "2026-12-18T15:01:13Z",
     "core":  {
-                 "versionCode":  6,
-                 "versionName":  "1.5.0",
+                 "versionCode":  7,
+                 "versionName":  "1.6.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "36485f6d8e9c99251066e5701bd29fe38218549cb71098daac033d3287d69b6a",
+                 "sha256":  "4e96e3b46431d195ecfe1d8eb3b25a2a6f3aa2779c7368b443ce0de419a4a62e",
                  "sizeBytes":  13380550,
-                 "notes":  "v1.5.0: Added Clairvoyance Skyrim HUD compass \u0026 Google Maps/OSM radar module"
+                 "notes":  "v1.6.0: Fixed OSM Overpass multi-mirror failover and added watch UP/DOWN zoom range scaling"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.1.0",
+                          "version":  "1.2.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "386fab1c3c8c4e8d70f05f03676931ef7e63fb63480fa287d9bb290b3cfe7240",
-                          "sizeBytes":  39571,
-                          "notes":  "v1.1.0: White background, larger 32px-atlas icons, compact cardinals, zoomed-in 60-deg FOV, distance above and name below compass"
+                          "sha256":  "7b0c9fc10e307f20cf2fbd13e90c2820b61a9e70141a7eaefac80adcbd85d456",
+                          "sizeBytes":  26827,
+                          "notes":  "v1.2.0: Warm parchment theme, Pebble Gothic sans-serif font, removed direction label, always-on backlight, and animated UP/DOWN range scaling"
                       }
                   ]
 }

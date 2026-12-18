@@ -165,4 +165,53 @@ class ClairvoyanceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `searchNearbyOsmOverpass fails over past 502 and html responses and parses way centers`() = runTest {
+        val badMirror = MockWebServer()
+        val goodMirror = MockWebServer()
+        badMirror.start()
+        goodMirror.start()
+        try {
+            badMirror.enqueue(MockResponse().setResponseCode(502).setBody("Bad Gateway"))
+            badMirror.enqueue(MockResponse().setResponseCode(200).setBody("<html><body>Too busy</body></html>"))
+
+            val wayJson = """
+                {
+                  "elements": [
+                    {
+                      "type": "way",
+                      "id": 4242,
+                      "center": {"lat": 40.002, "lon": -75.0},
+                      "tags": {"name": "Candlehearth Hall", "tourism": "hotel"}
+                    }
+                  ]
+                }
+            """.trimIndent()
+            goodMirror.enqueue(MockResponse().setResponseCode(200).setBody(wayJson))
+
+            val client = GooglePlacesClient(
+                overpassEndpoints = listOf(
+                    badMirror.url("/api/interpreter").toString(),
+                    goodMirror.url("/api/interpreter").toString(),
+                ),
+            )
+
+            val res1 = client.searchNearbyOsmOverpass(40.0, -75.0, 600)
+            assertTrue(res1.isSuccess)
+            val places1 = res1.getOrThrow()
+            assertEquals(1, places1.size)
+            assertEquals("Candlehearth Hall", places1[0].name)
+            assertEquals(27, places1[0].iconId)
+
+            // Also verify HTML-with-200 fails over cleanly to Mirror 2
+            goodMirror.enqueue(MockResponse().setResponseCode(200).setBody(wayJson))
+            val res2 = client.searchNearbyOsmOverpass(40.0, -75.0, 600)
+            assertTrue(res2.isSuccess)
+            assertEquals("Candlehearth Hall", res2.getOrThrow().first().name)
+        } finally {
+            badMirror.shutdown()
+            goodMirror.shutdown()
+        }
+    }
 }

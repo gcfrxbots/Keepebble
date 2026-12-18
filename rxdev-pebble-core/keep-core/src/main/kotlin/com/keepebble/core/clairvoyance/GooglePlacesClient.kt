@@ -31,6 +31,7 @@ class GooglePlacesClient(
     private val googleEndpoint: String = GOOGLE_NEARBY_URL,
     private val overpassEndpoint: String = OVERPASS_URL,
     private val json: Json = defaultJson,
+    private val overpassEndpoints: List<String>? = null,
 ) {
     @Serializable
     private data class NearbySearchRequest(
@@ -150,75 +151,109 @@ class GooglePlacesClient(
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
         runCatching {
             val r = radiusMeters.coerceIn(100, 12_000)
+            val latStr = String.format(java.util.Locale.US, "%.6f", lat)
+            val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
             val query = """
-                [out:json][timeout:12];
+                [out:json][timeout:10];
                 (
-                  node["name"]["amenity"](around:$r,$lat,$lon);
-                  node["name"]["shop"](around:$r,$lat,$lon);
-                  node["name"]["tourism"](around:$r,$lat,$lon);
-                  node["name"]["leisure"](around:$r,$lat,$lon);
+                  nwr["name"]["amenity"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["shop"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["tourism"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["leisure"](around:$r,$latStr,$lonStr);
                 );
-                out body ${limit.coerceIn(1, 40)};
+                out center ${limit.coerceIn(1, 40)};
             """.trimIndent()
 
-            val formBody = FormBody.Builder()
-                .add("data", query)
-                .build()
-            val req = Request.Builder()
-                .url(overpassEndpoint)
-                .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
-                .post(formBody)
-                .build()
-
-            httpClient.newCall(req).execute().use { res ->
-                val raw = res.body?.string().orEmpty()
-                if (!res.isSuccessful) {
-                    throw IOException("Overpass HTTP ${res.code}: ${raw.take(200)}")
-                }
-                val root = json.parseToJsonElement(raw).jsonObject
-                val elements: JsonArray = root["elements"]?.jsonArray ?: JsonArray(emptyList())
-                elements.mapNotNull { elem ->
-                    val obj = elem as? JsonObject ?: return@mapNotNull null
-                    val eLat = obj["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-                    val eLon = obj["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-                    val tags = obj["tags"] as? JsonObject ?: return@mapNotNull null
-                    val name = tags["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (name.isEmpty()) return@mapNotNull null
-
-                    val tagTypes = listOfNotNull(
-                        tags["amenity"]?.jsonPrimitive?.contentOrNull,
-                        tags["shop"]?.jsonPrimitive?.contentOrNull,
-                        tags["tourism"]?.jsonPrimitive?.contentOrNull,
-                        tags["leisure"]?.jsonPrimitive?.contentOrNull,
-                    )
-                    val primary = tagTypes.firstOrNull().orEmpty()
-                    val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, eLat, eLon)
-                        .roundToInt()
-                        .coerceIn(0, 65535)
-                    val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, eLat, eLon)
-                        .roundToInt()
-                        .mod(360)
-                    val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
-                    val idStr = obj["id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${eLat}_${eLon}"
-
-                    ClairvoyanceProtocol.NearbyPoi(
-                        id = "osm_$idStr",
-                        name = name,
-                        lat = eLat,
-                        lon = eLon,
-                        iconId = iconId,
-                        bearingDeg = bearing,
-                        distanceMeters = dist,
-                        primaryType = primary,
-                    )
-                }
+            val endpoints = overpassEndpoints ?: if (overpassEndpoint != OVERPASS_URL) {
+                listOf(overpassEndpoint)
+            } else {
+                DEFAULT_OVERPASS_ENDPOINTS
             }
+
+            var lastFailure: Throwable? = null
+            for (endpoint in endpoints) {
+                val attempt = runCatching {
+                    val formBody = FormBody.Builder()
+                        .add("data", query)
+                        .build()
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
+                        .header("Accept", "application/json")
+                        .post(formBody)
+                        .build()
+
+                    httpClient.newCall(req).execute().use { res ->
+                        val raw = res.body?.string().orEmpty()
+                        val trimmed = raw.trimStart()
+                        if (!res.isSuccessful) {
+                            throw IOException("Overpass HTTP ${res.code} at $endpoint: ${trimmed.take(160)}")
+                        }
+                        if (!trimmed.startsWith("{")) {
+                            throw IOException("Overpass non-JSON response at $endpoint: ${trimmed.take(160)}")
+                        }
+                        val root = json.parseToJsonElement(raw).jsonObject
+                        val elements: JsonArray = root["elements"]?.jsonArray ?: JsonArray(emptyList())
+                        elements.mapNotNull { elem ->
+                            val obj = elem as? JsonObject ?: return@mapNotNull null
+                            val center = obj["center"] as? JsonObject
+                            val eLat = obj["lat"]?.jsonPrimitive?.doubleOrNull
+                                ?: center?.get("lat")?.jsonPrimitive?.doubleOrNull
+                                ?: return@mapNotNull null
+                            val eLon = obj["lon"]?.jsonPrimitive?.doubleOrNull
+                                ?: center?.get("lon")?.jsonPrimitive?.doubleOrNull
+                                ?: return@mapNotNull null
+                            val tags = obj["tags"] as? JsonObject ?: return@mapNotNull null
+                            val name = tags["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (name.isEmpty()) return@mapNotNull null
+
+                            val tagTypes = listOfNotNull(
+                                tags["amenity"]?.jsonPrimitive?.contentOrNull,
+                                tags["shop"]?.jsonPrimitive?.contentOrNull,
+                                tags["tourism"]?.jsonPrimitive?.contentOrNull,
+                                tags["leisure"]?.jsonPrimitive?.contentOrNull,
+                            )
+                            val primary = tagTypes.firstOrNull().orEmpty()
+                            val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, eLat, eLon)
+                                .roundToInt()
+                                .coerceIn(0, 65535)
+                            val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, eLat, eLon)
+                                .roundToInt()
+                                .mod(360)
+                            val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
+                            val idStr = obj["id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${eLat}_${eLon}"
+
+                            ClairvoyanceProtocol.NearbyPoi(
+                                id = "osm_$idStr",
+                                name = name,
+                                lat = eLat,
+                                lon = eLon,
+                                iconId = iconId,
+                                bearingDeg = bearing,
+                                distanceMeters = dist,
+                                primaryType = primary,
+                            )
+                        }
+                    }
+                }
+                if (attempt.isSuccess) {
+                    return@runCatching attempt.getOrThrow()
+                }
+                lastFailure = attempt.exceptionOrNull()
+            }
+            throw (lastFailure ?: IOException("All OpenStreetMap Overpass mirrors failed"))
         }
     }
 
     companion object {
         const val GOOGLE_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
         const val OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+        val DEFAULT_OVERPASS_ENDPOINTS = listOf(
+            "https://overpass.openstreetmap.fr/api/interpreter",
+            "https://overpass-api.de/api/interpreter",
+            "https://lz4.overpass-api.de/api/interpreter",
+            "https://z.overpass-api.de/api/interpreter",
+        )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val defaultJson = Json { ignoreUnknownKeys = true }
 

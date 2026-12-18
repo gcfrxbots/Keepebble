@@ -9,6 +9,7 @@
 typedef struct {
   uint8_t msg_type;
   uint8_t retries_left;
+  uint16_t arg;
 } OutboxItem;
 
 static ClairvoyanceDataCb s_data_cb = NULL;
@@ -68,6 +69,9 @@ static void dispatch_next(void) {
   }
 
   dict_write_uint8(iter, KEY_MSG_TYPE, head->msg_type);
+  if (head->msg_type == MSG_W2P_SET_RANGE) {
+    dict_write_uint16(iter, KEY_RANGE_M, head->arg);
+  }
   s_in_flight = true;
   if (app_message_outbox_send() != APP_MSG_OK) {
     s_in_flight = false;
@@ -81,12 +85,15 @@ static void dispatch_next(void) {
   }
 }
 
-static void enqueue_msg(uint8_t msg_type, uint8_t retries) {
+static void enqueue_msg(uint8_t msg_type, uint16_t arg, uint8_t retries) {
   for (uint8_t i = s_in_flight ? 1 : 0; i < s_q_count; i++) {
-    if (s_queue[i].msg_type == msg_type) return;
+    if (s_queue[i].msg_type == msg_type) {
+      s_queue[i].arg = arg;
+      return;
+    }
   }
   if (s_q_count >= OUTBOX_CAP) pop_head();
-  s_queue[s_q_count++] = (OutboxItem){ .msg_type = msg_type, .retries_left = retries };
+  s_queue[s_q_count++] = (OutboxItem){ .msg_type = msg_type, .retries_left = retries, .arg = arg };
   dispatch_next();
 }
 
@@ -221,13 +228,17 @@ void comm_set_callbacks(ClairvoyanceDataCb data_cb, ClairvoyanceHeadingCb headin
 }
 
 void comm_send_start(void) {
-  enqueue_msg(MSG_W2P_START, 4);
+  enqueue_msg(MSG_W2P_START, 0, 4);
 }
 
 void comm_send_refresh(void) {
-  enqueue_msg(MSG_W2P_REFRESH, 2);
+  enqueue_msg(MSG_W2P_REFRESH, 0, 2);
 }
 
 void comm_send_stop(void) {
-  enqueue_msg(MSG_W2P_STOP, 1);
+  enqueue_msg(MSG_W2P_STOP, 0, 1);
+}
+
+void comm_send_set_range(uint16_t range_m) {
+  enqueue_msg(MSG_W2P_SET_RANGE, range_m, 2);
 }

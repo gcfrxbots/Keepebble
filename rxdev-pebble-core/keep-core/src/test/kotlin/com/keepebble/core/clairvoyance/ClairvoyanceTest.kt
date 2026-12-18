@@ -502,4 +502,107 @@ class ClairvoyanceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `searchNearbyPhotonOsm parses GeoJSON coords, merges parallel batches, and maps icons`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return if (path.contains("amenity:restaurant")) {
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "type": "FeatureCollection",
+                              "features": [
+                                {
+                                  "type": "Feature",
+                                  "geometry": {"type": "Point", "coordinates": [-75.0, 40.001]},
+                                  "properties": {"osm_type": "N", "osm_id": 101, "osm_key": "amenity", "osm_value": "cafe", "name": "Bree Coffee"}
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    } else {
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "type": "FeatureCollection",
+                              "features": [
+                                {
+                                  "type": "Feature",
+                                  "geometry": {"type": "Point", "coordinates": [-75.0, 40.001]},
+                                  "properties": {"osm_type": "N", "osm_id": 101, "osm_key": "amenity", "osm_value": "cafe", "name": "Bree Coffee"}
+                                },
+                                {
+                                  "type": "Feature",
+                                  "geometry": {"type": "Point", "coordinates": [-75.002, 40.0]},
+                                  "properties": {"osm_type": "W", "osm_id": 202, "osm_key": "leisure", "osm_value": "park", "name": "Whiterun Meadery Park"}
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+            }
+            val client = GooglePlacesClient(photonEndpoint = server.url("/reverse").toString())
+            val res = client.searchNearbyPhotonOsm(40.0, -75.0, 1200)
+            assertTrue(res.isSuccess)
+            val pois = res.getOrThrow()
+            assertEquals(2, pois.size)
+            val cafe = pois.first { it.name == "Bree Coffee" }
+            assertEquals(6, cafe.iconId)
+            assertTrue(cafe.bearingDeg < 5 || cafe.bearingDeg > 355)
+            val park = pois.first { it.name == "Whiterun Meadery Park" }
+            assertEquals(9, park.iconId)
+            assertTrue(park.bearingDeg in 265..275)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `searchNearbyOpenStreetMap falls back cleanly to Overpass when Photon returns 503`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    return if (request.path.orEmpty().startsWith("/reverse")) {
+                        MockResponse().setResponseCode(503).setBody("Photon Busy")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "elements": [
+                                {
+                                  "type": "node",
+                                  "id": 888,
+                                  "lat": 40.001,
+                                  "lon": -75.0,
+                                  "tags": {"name": "Silver-Blood Inn", "tourism": "hotel"}
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+            }
+            val client = GooglePlacesClient(
+                photonEndpoint = server.url("/reverse").toString(),
+                overpassEndpoints = listOf(server.url("/api/interpreter").toString()),
+            )
+            val res = client.searchNearbyOpenStreetMap(40.0, -75.0, 800)
+            assertTrue(res.isSuccess)
+            assertEquals("Silver-Blood Inn", res.getOrThrow().single().name)
+            assertEquals(27, res.getOrThrow().single().iconId)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

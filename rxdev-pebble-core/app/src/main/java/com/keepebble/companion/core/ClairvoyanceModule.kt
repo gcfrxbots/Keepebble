@@ -804,7 +804,7 @@ class ClairvoyanceModule(
             )
             if (result.isFailure && settings.useOsmFallback) {
                 Log.w(TAG, "Google Maps failed (${result.exceptionOrNull()?.message}); falling back to OpenStreetMap")
-                val osmRes = placesClient.searchNearbyOsmOverpass(
+                val osmRes = placesClient.searchNearbyOpenStreetMap(
                     lat = location.latitude,
                     lon = location.longitude,
                     radiusMeters = radius,
@@ -817,7 +817,7 @@ class ClairvoyanceModule(
             }
         } else if (settings.useOsmFallback) {
             sourceLabel = "OpenStreetMap"
-            result = placesClient.searchNearbyOsmOverpass(
+            result = placesClient.searchNearbyOpenStreetMap(
                 lat = location.latitude,
                 lon = location.longitude,
                 radiusMeters = radius,

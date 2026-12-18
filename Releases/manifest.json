@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T16:33:11Z",
+    "updatedAtUtc":  "2026-12-18T16:46:51Z",
     "core":  {
-                 "versionCode":  11,
-                 "versionName":  "1.9.1",
+                 "versionCode":  12,
+                 "versionName":  "1.9.2",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "5b1056e72e087ebaf77574596e9a98c72fa6c125d41136de1fbdbf6dec0725a5",
+                 "sha256":  "73bac0b362da66d90ffc6df6adb56d37cc4842583e67bc72c38974a76a7a9711",
                  "sizeBytes":  13446482,
-                 "notes":  "v1.9.1: Fix Map Lookup Failed on launch (deduped fetches, retry on wake/429, Google-\u003eOSM fallback)"
+                 "notes":  "v1.9.2: Add fast Komoot Photon OSM server + regional Dresel Overpass fallback to fix capacity errors"
              },
     "watchapps":  [
                       {

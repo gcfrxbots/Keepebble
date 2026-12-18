@@ -23,11 +23,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
 
 /**
- * Queries Google Places API (New) `places:searchNearby` (or an optional free
- * OpenStreetMap Overpass fallback when no Google API key is configured) and
+ * Queries Google Places API (New) `places:searchNearby` (or free OpenStreetMap
+ * backends: Komoot Photon primary + regional Dresel/Overpass fallback) and
  * returns named POIs with precomputed distance, bearing, and Skyrim icon IDs.
  */
 class GooglePlacesClient(
@@ -36,6 +38,7 @@ class GooglePlacesClient(
     private val overpassEndpoint: String = OVERPASS_URL,
     private val json: Json = defaultJson,
     private val overpassEndpoints: List<String>? = null,
+    private val photonEndpoint: String = PHOTON_REVERSE_URL,
 ) {
     @Serializable
     private data class NearbySearchRequest(
@@ -237,6 +240,157 @@ class GooglePlacesClient(
         }
     }
 
+    suspend fun searchNearbyOpenStreetMap(
+        lat: Double,
+        lon: Double,
+        radiusMeters: Int,
+        limit: Int = 100,
+    ): Result<List<ClairvoyanceProtocol.NearbyPoi>> {
+        val photonResult = searchNearbyPhotonOsm(
+            lat = lat,
+            lon = lon,
+            radiusMeters = radiusMeters,
+            limit = minOf(limit, 50),
+        )
+        val photonPois = photonResult.getOrNull()
+        if (!photonPois.isNullOrEmpty()) {
+            return Result.success(photonPois)
+        }
+
+        val overpassResult = searchNearbyOsmOverpass(
+            lat = lat,
+            lon = lon,
+            radiusMeters = radiusMeters,
+            limit = limit,
+        )
+        return when {
+            overpassResult.isSuccess -> overpassResult
+            photonResult.isSuccess -> Result.success(emptyList())
+            else -> overpassResult
+        }
+    }
+
+    suspend fun searchNearbyPhotonOsm(
+        lat: Double,
+        lon: Double,
+        radiusMeters: Int,
+        limit: Int = 50,
+    ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
+        try {
+            val cap = limit.coerceIn(10, 50)
+            val radiusKmStr = String.format(
+                java.util.Locale.US,
+                "%.2f",
+                (radiusMeters / 1000.0).coerceIn(0.2, 15.0),
+            )
+            val latStr = String.format(java.util.Locale.US, "%.6f", lat)
+            val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
+            val fastClient = httpClient.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+
+            val priorityUrl = "$photonEndpoint?lat=$latStr&lon=$lonStr&radius=$radiusKmStr&limit=$cap" +
+                "&osm_tag=amenity:restaurant&osm_tag=amenity:fast_food&osm_tag=amenity:cafe" +
+                "&osm_tag=amenity:bar&osm_tag=amenity:fuel&osm_tag=amenity:pharmacy&osm_tag=shop"
+            val generalUrl = "$photonEndpoint?lat=$latStr&lon=$lonStr&radius=$radiusKmStr&limit=$cap" +
+                "&osm_tag=amenity&osm_tag=tourism&osm_tag=leisure"
+
+            val maxDistM = (radiusMeters * 1.25).roundToInt().coerceAtLeast(250)
+
+            suspend fun fetchPhoton(url: String): Result<List<ClairvoyanceProtocol.NearbyPoi>> {
+                return try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+
+                    val list = fastClient.newCall(req).execute().use { res ->
+                        val raw = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            throw HttpStatusException(res.code, "Photon HTTP ${res.code}: ${raw.take(160)}")
+                        }
+                        val trimmed = raw.trimStart()
+                        if (!trimmed.startsWith("{")) {
+                            throw IOException("Photon non-JSON response: ${trimmed.take(160)}")
+                        }
+                        val root = json.parseToJsonElement(raw).jsonObject
+                        val features = root["features"]?.jsonArray ?: JsonArray(emptyList())
+                        features.mapNotNull { featElem ->
+                            val feat = featElem as? JsonObject ?: return@mapNotNull null
+                            val props = feat["properties"] as? JsonObject ?: return@mapNotNull null
+                            val name = props["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (name.isEmpty()) return@mapNotNull null
+
+                            val coords = (feat["geometry"] as? JsonObject)?.get("coordinates")?.jsonArray
+                                ?: return@mapNotNull null
+                            if (coords.size < 2) return@mapNotNull null
+                            // GeoJSON coordinates order is strictly [longitude, latitude]
+                            val pLon = coords[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                            val pLat = coords[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+
+                            val osmKey = props["osm_key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val osmVal = props["osm_value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val tagTypes = listOf(osmVal, osmKey).filter { it.isNotBlank() }
+                            val primary = osmVal.ifBlank { osmKey }
+
+                            val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, pLat, pLon)
+                                .roundToInt()
+                                .coerceIn(0, 65535)
+                            if (dist > maxDistM) return@mapNotNull null
+
+                            val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, pLat, pLon)
+                                .roundToInt()
+                                .mod(360)
+                            val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
+                            val cat = ClairvoyanceProtocol.classifyCategory(primary, tagTypes, iconId)
+                            val osmType = props["osm_type"]?.jsonPrimitive?.contentOrNull ?: "N"
+                            val osmId = props["osm_id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${pLat}_${pLon}"
+
+                            ClairvoyanceProtocol.NearbyPoi(
+                                id = "osm_${osmType}_${osmId}",
+                                name = name,
+                                lat = pLat,
+                                lon = pLon,
+                                iconId = iconId,
+                                bearingDeg = bearing,
+                                distanceMeters = dist,
+                                primaryType = primary,
+                                category = cat,
+                            )
+                        }
+                    }
+                    Result.success(list)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+
+            coroutineScope {
+                val pJob = async { fetchPhoton(priorityUrl) }
+                val gJob = async { fetchPhoton(generalUrl) }
+                val r1 = pJob.await()
+                val r2 = gJob.await()
+                when {
+                    r1.isSuccess || r2.isSuccess -> {
+                        val merged = (r1.getOrDefault(emptyList()) + r2.getOrDefault(emptyList()))
+                            .distinctBy { it.id }
+                        Result.success(merged)
+                    }
+                    else -> r2
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     suspend fun searchNearbyOsmOverpass(
         lat: Double,
         lon: Double,
@@ -245,22 +399,43 @@ class GooglePlacesClient(
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
         try {
             val r = radiusMeters.coerceIn(100, 12_000)
+            val dLat = r / 111_320.0
+            val cosLat = cos(lat * PI / 180.0).coerceAtLeast(0.2)
+            val dLon = r / (111_320.0 * cosLat)
             val nearR = minOf(r, 800)
-            val latStr = String.format(java.util.Locale.US, "%.6f", lat)
-            val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
+            val nLat = nearR / 111_320.0
+            val nLon = nearR / (111_320.0 * cosLat)
+
+            val bbox = String.format(
+                java.util.Locale.US,
+                "%.5f,%.5f,%.5f,%.5f",
+                (lat - dLat).coerceAtLeast(-89.9),
+                (lon - dLon).coerceAtLeast(-179.9),
+                (lat + dLat).coerceAtMost(89.9),
+                (lon + dLon).coerceAtMost(179.9),
+            )
+            val nearBbox = String.format(
+                java.util.Locale.US,
+                "%.5f,%.5f,%.5f,%.5f",
+                (lat - nLat).coerceAtLeast(-89.9),
+                (lon - nLon).coerceAtLeast(-179.9),
+                (lat + nLat).coerceAtMost(89.9),
+                (lon + nLon).coerceAtMost(179.9),
+            )
+
             val shopClause = if (r > 2500) {
-                """nwr["name"]["shop"~"^(supermarket|convenience|mall|department_store|bakery|hardware|clothes|electronics|chemist|books)$"](around:$r,$latStr,$lonStr);"""
+                """nw($bbox)["name"]["shop"~"^(supermarket|convenience|mall|department_store|bakery|hardware|clothes|electronics|chemist|books)$"];"""
             } else {
-                """nwr["name"]["shop"](around:$r,$latStr,$lonStr);"""
+                """nw($bbox)["name"]["shop"];"""
             }
             val query = """
                 [out:json][timeout:9];
                 (
-                  nwr["name"]["amenity"~"^(restaurant|fast_food|cafe|bar|pub|fuel|charging_station|pharmacy|bank|hospital|clinic|cinema|theatre|ice_cream)$"](around:$r,$latStr,$lonStr);
+                  nw($bbox)["name"]["amenity"~"^(restaurant|fast_food|cafe|bar|pub|fuel|charging_station|pharmacy|bank|hospital|clinic|cinema|theatre|ice_cream)$"];
                   $shopClause
-                  nwr["name"]["tourism"~"^(hotel|motel|museum|attraction|theme_park|viewpoint|camp_site)$"](around:$r,$latStr,$lonStr);
-                  nwr["name"]["leisure"~"^(park|fitness_centre|sports_centre|stadium|bowling_alley|swimming_pool|water_park)$"](around:$r,$latStr,$lonStr);
-                  nwr["name"]["amenity"~"^(place_of_worship|school|library|post_office)$"](around:$nearR,$latStr,$lonStr);
+                  nw($bbox)["name"]["tourism"~"^(hotel|motel|museum|attraction|theme_park|viewpoint|camp_site)$"];
+                  nw($bbox)["name"]["leisure"~"^(park|fitness_centre|sports_centre|stadium|bowling_alley|swimming_pool|water_park)$"];
+                  nw($nearBbox)["name"]["amenity"~"^(place_of_worship|school|library|post_office)$"];
                 );
                 out center ${limit.coerceIn(1, 120)};
             """.trimIndent()
@@ -268,7 +443,7 @@ class GooglePlacesClient(
             val endpoints = overpassEndpoints ?: if (overpassEndpoint != OVERPASS_URL) {
                 listOf(overpassEndpoint)
             } else {
-                DEFAULT_OVERPASS_ENDPOINTS
+                regionalOverpassEndpoints(lat, lon) + DEFAULT_OVERPASS_ENDPOINTS
             }
 
             val fastClient = httpClient.newBuilder()
@@ -372,6 +547,7 @@ class GooglePlacesClient(
 
     companion object {
         const val GOOGLE_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
+        const val PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse"
         const val OVERPASS_URL = "https://overpass-api.de/api/interpreter"
         val DEFAULT_OVERPASS_ENDPOINTS = listOf(
             "https://overpass.openstreetmap.fr/api/interpreter",
@@ -379,6 +555,18 @@ class GooglePlacesClient(
             "https://lz4.overpass-api.de/api/interpreter",
             "https://z.overpass-api.de/api/interpreter",
         )
+
+        fun regionalOverpassEndpoints(lat: Double, lon: Double): List<String> {
+            val primary = when {
+                lon < -30.0 && lat >= 12.0 -> "https://ovp.dresel.systems/api-na/interpreter"
+                lon < -30.0 -> "https://ovp.dresel.systems/api-sa/interpreter"
+                lon >= 110.0 && lat <= -10.0 -> "https://ovp.dresel.systems/api-oc/interpreter"
+                lon >= 55.0 -> "https://ovp.dresel.systems/api-as/interpreter"
+                lat < 35.0 && lon in -25.0..55.0 -> "https://ovp.dresel.systems/api-af/interpreter"
+                else -> "https://ovp.dresel.systems/api/interpreter"
+            }
+            return listOf(primary)
+        }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val defaultJson = Json { ignoreUnknownKeys = true }
 

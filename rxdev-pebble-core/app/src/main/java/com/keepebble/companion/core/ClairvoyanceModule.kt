@@ -32,9 +32,11 @@ import io.rebble.pebblekit2.common.model.PebbleDictionary
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
 import io.rebble.pebblekit2.common.model.TransmissionResult
 import io.rebble.pebblekit2.common.model.WatchIdentifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,6 +100,8 @@ class ClairvoyanceModule(
     private val appContext = context.applicationContext
     private val locationManager = appContext.getSystemService(LocationManager::class.java)
     private val sendMutex = Mutex()
+    private val sessionMutex = Mutex()
+    private val fetchMutex = Mutex()
     private val headingTracker = PhoneHeadingTracker(appContext) { deg ->
         scope.launch {
             sendPhoneHeadingIfNeeded(deg)
@@ -128,6 +132,8 @@ class ClairvoyanceModule(
     @Volatile
     private var watchOpen = false
     @Volatile
+    private var sessionStartedAtMs = 0L
+    @Volatile
     private var smoothedSpeedMps = 0f
     @Volatile
     private var activeSpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT
@@ -151,6 +157,7 @@ class ClairvoyanceModule(
     private var lastFetchedRadiusMeters: Int = 0
     private var persistentSender: DefaultPebbleSender? = null
     private var fetchJob: Job? = null
+    private var zoomDebounceJob: Job? = null
 
     private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
 
@@ -396,9 +403,20 @@ class ClairvoyanceModule(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun startCompassSession() {
+    private suspend fun startCompassSession() = sessionMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (watchOpen && (now - sessionStartedAtMs) < 3_000L) {
+            if (selectedPois.isNotEmpty() || activeDestination != null || prefs.load().hasSavedParking) {
+                applyCurrentSelectionAndSend()
+            } else if (fetchJob?.isActive == true) {
+                sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Scanning map...")
+            }
+            return@withLock
+        }
+
         watchOpen = true
-        val st = prefs.load()
+        sessionStartedAtMs = now
+        val st = enforceTwoMinuteParkingClearIfElapsed()
         val hasPerm = checkLocationPermission()
         _uiState.update {
             it.copy(
@@ -413,11 +431,12 @@ class ClairvoyanceModule(
         if (!hasPerm) {
             sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_PERMISSION, "Grant Location in Core")
             _uiState.update { it.copy(lastError = "Location permission required") }
-            return
+            return@withLock
         }
 
         locationManager?.let { lm ->
             runCatching {
+                lm.removeUpdates(locationListener)
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                     lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 5f, locationListener, Looper.getMainLooper())
                 }
@@ -430,20 +449,28 @@ class ClairvoyanceModule(
         }
 
         syncHeadingTrackerState(st)
-        sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Scanning map...")
 
         val initialLoc = getBestLastKnownLocation()
+        if (cachedCandidates.isNotEmpty() || activeDestination != null || st.hasSavedParking) {
+            applyCurrentSelectionAndSend(locationOverride = initialLoc)
+        } else {
+            sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Scanning map...")
+        }
+
         if (initialLoc != null) {
             handleLocationUpdate(initialLoc, forceFetch = true)
-        } else {
+        } else if (cachedCandidates.isEmpty()) {
             sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Waiting for GPS...")
         }
     }
 
     private fun stopCompassSession() {
         watchOpen = false
+        sessionStartedAtMs = 0L
         manualRangeMeters = null
         lastFetchedRadiusMeters = 0
+        zoomDebounceJob?.cancel()
+        zoomDebounceJob = null
         fetchJob?.cancel()
         fetchJob = null
         headingTracker.stop()
@@ -496,13 +523,20 @@ class ClairvoyanceModule(
             movedMeters >= minRefetchDist ||
             elapsedMs >= 45_000L
 
-        if (shouldFetch && fetchJob?.isActive != true) {
-            lastFetchLocation = location
-            lastFetchTimeMs = now
-            fetchJob = scope.launch(Dispatchers.IO) {
-                fetchAndDispatchPois(location, decl, activeSpeedTier, settings)
+        var launchedFetch = false
+        if (shouldFetch) {
+            fetchMutex.withLock {
+                if (fetchJob?.isActive != true) {
+                    lastFetchLocation = location
+                    lastFetchTimeMs = now
+                    fetchJob = scope.launch(Dispatchers.IO) {
+                        fetchAndDispatchPois(location, decl, activeSpeedTier, settings)
+                    }
+                    launchedFetch = true
+                }
             }
-        } else if ((selectedPois.isNotEmpty() || activeDestination != null) && watchOpen) {
+        }
+        if (!launchedFetch && (selectedPois.isNotEmpty() || activeDestination != null || settings.hasSavedParking) && watchOpen) {
             applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
         }
     }
@@ -511,17 +545,23 @@ class ClairvoyanceModule(
         val loc = getBestLastKnownLocation() ?: lastFetchLocation
         val decl = _uiState.value.declinationDeg
         val settings = prefs.load()
-        if (loc != null && cachedCandidates.isNotEmpty() && targetRadius <= lastFetchedRadiusMeters) {
+        if (loc != null && (cachedCandidates.isNotEmpty() || activeDestination != null || settings.hasSavedParking)) {
             applyCurrentSelectionAndSend(locationOverride = loc, declOverride = decl)
+        }
+        if (loc == null || (cachedCandidates.isNotEmpty() && targetRadius <= lastFetchedRadiusMeters)) {
             return
         }
 
-        if (loc != null) {
-            fetchJob?.cancel()
-            lastFetchLocation = loc
-            lastFetchTimeMs = System.currentTimeMillis()
-            fetchJob = scope.launch(Dispatchers.IO) {
-                fetchAndDispatchPois(loc, decl, activeSpeedTier, settings, radiusOverride = targetRadius)
+        zoomDebounceJob?.cancel()
+        zoomDebounceJob = scope.launch(Dispatchers.IO) {
+            delay(400L)
+            fetchMutex.withLock {
+                fetchJob?.cancel()
+                lastFetchLocation = loc
+                lastFetchTimeMs = System.currentTimeMillis()
+                fetchJob = scope.launch(Dispatchers.IO) {
+                    fetchAndDispatchPois(loc, decl, activeSpeedTier, settings, radiusOverride = targetRadius)
+                }
             }
         }
     }
@@ -749,8 +789,8 @@ class ClairvoyanceModule(
     ) {
         val radius = radiusOverride ?: effectiveRadiusMeters()
         val apiKey = credentialStore.getGoogleMapsApiKey()
-        val result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
-        val sourceLabel: String
+        var result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
+        var sourceLabel: String
 
         if (!apiKey.isNullOrBlank()) {
             sourceLabel = "Google Maps"
@@ -762,6 +802,19 @@ class ClairvoyanceModule(
                 maxPois = settings.maxPois,
                 priorityOrder = settings.resolvedPriorityOrder(),
             )
+            if (result.isFailure && settings.useOsmFallback) {
+                Log.w(TAG, "Google Maps failed (${result.exceptionOrNull()?.message}); falling back to OpenStreetMap")
+                val osmRes = placesClient.searchNearbyOsmOverpass(
+                    lat = location.latitude,
+                    lon = location.longitude,
+                    radiusMeters = radius,
+                    limit = 100,
+                )
+                if (osmRes.isSuccess) {
+                    result = osmRes
+                    sourceLabel = "OpenStreetMap (fallback)"
+                }
+            }
         } else if (settings.useOsmFallback) {
             sourceLabel = "OpenStreetMap"
             result = placesClient.searchNearbyOsmOverpass(
@@ -828,6 +881,7 @@ class ClairvoyanceModule(
                 }
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Nearby POI fetch failed via $sourceLabel", err)
             _uiState.update {
                 it.copy(
@@ -836,8 +890,24 @@ class ClairvoyanceModule(
                 )
             }
             if (watchOpen) {
-                sendStatus(ClairvoyanceProtocol.STATUS_ERROR, "Map lookup failed")
+                if (cachedCandidates.isNotEmpty() || activeDestination != null || settings.hasSavedParking) {
+                    applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
+                } else {
+                    sendStatus(ClairvoyanceProtocol.STATUS_ERROR, formatShortWatchError(err))
+                }
             }
+        }
+    }
+
+    private fun formatShortWatchError(err: Throwable): String {
+        val msg = err.message.orEmpty()
+        return when {
+            msg.contains("HTTP 403", ignoreCase = true) -> "Maps API 403 (check key)"
+            msg.contains("HTTP 400", ignoreCase = true) -> "Maps API 400 (check key)"
+            msg.contains("HTTP 429", ignoreCase = true) -> "Map busy, tap Select"
+            err is java.net.UnknownHostException -> "No internet"
+            err is java.net.SocketTimeoutException -> "Map timeout, tap Select"
+            else -> "Map lookup failed"
         }
     }
 

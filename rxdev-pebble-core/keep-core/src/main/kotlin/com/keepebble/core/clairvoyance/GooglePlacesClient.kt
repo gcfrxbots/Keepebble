@@ -1,8 +1,10 @@
 package com.keepebble.core.clairvoyance
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -80,6 +82,8 @@ class GooglePlacesClient(
         val languageCode: String? = null,
     )
 
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
     suspend fun searchNearbyGoogleMaps(
         apiKey: String,
         lat: Double,
@@ -88,7 +92,7 @@ class GooglePlacesClient(
         maxResultCount: Int = 20,
         includedTypes: List<String>? = null,
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleanKey = apiKey.trim()
             require(cleanKey.isNotEmpty()) { "Google Maps API key is required" }
 
@@ -104,50 +108,74 @@ class GooglePlacesClient(
                 includedTypes = includedTypes?.takeIf { it.isNotEmpty() },
             )
             val bodyJson = json.encodeToString(NearbySearchRequest.serializer(), payload)
-            val req = Request.Builder()
-                .url(googleEndpoint)
-                .header("X-Goog-Api-Key", cleanKey)
-                .header(
-                    "X-Goog-FieldMask",
-                    "places.id,places.displayName,places.location,places.primaryType,places.types",
-                )
-                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
 
-            httpClient.newCall(req).execute().use { res ->
-                val raw = res.body?.string().orEmpty()
-                if (!res.isSuccessful) {
-                    throw IOException("Google Places HTTP ${res.code}: ${raw.take(220)}")
+            var lastErr: Throwable? = null
+            for (attemptIdx in 0..1) {
+                if (attemptIdx > 0) {
+                    delay(700L)
                 }
-                val parsed = json.decodeFromString(NearbySearchResponse.serializer(), raw)
-                parsed.places.mapNotNull { dto ->
-                    val name = dto.displayName?.text?.trim().orEmpty()
-                    val loc = dto.location ?: return@mapNotNull null
-                    if (name.isEmpty()) return@mapNotNull null
+                try {
+                    val req = Request.Builder()
+                        .url(googleEndpoint)
+                        .header("X-Goog-Api-Key", cleanKey)
+                        .header(
+                            "X-Goog-FieldMask",
+                            "places.id,places.displayName,places.location,places.primaryType,places.types",
+                        )
+                        .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
 
-                    val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, loc.latitude, loc.longitude)
-                        .roundToInt()
-                        .coerceIn(0, 65535)
-                    val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, loc.latitude, loc.longitude)
-                        .roundToInt()
-                        .mod(360)
-                    val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(dto.primaryType, dto.types)
-                    val primary = dto.primaryType ?: dto.types.firstOrNull().orEmpty()
-                    val cat = ClairvoyanceProtocol.classifyCategory(primary, dto.types, iconId)
+                    val places = httpClient.newCall(req).execute().use { res ->
+                        val raw = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            throw HttpStatusException(res.code, "Google Places HTTP ${res.code}: ${raw.take(220)}")
+                        }
+                        val parsed = json.decodeFromString(NearbySearchResponse.serializer(), raw)
+                        parsed.places.mapNotNull { dto ->
+                            val name = dto.displayName?.text?.trim().orEmpty()
+                            val loc = dto.location ?: return@mapNotNull null
+                            if (name.isEmpty()) return@mapNotNull null
 
-                    ClairvoyanceProtocol.NearbyPoi(
-                        id = dto.id.ifBlank { "${name}_${loc.latitude}_${loc.longitude}" },
-                        name = name,
-                        lat = loc.latitude,
-                        lon = loc.longitude,
-                        iconId = iconId,
-                        bearingDeg = bearing,
-                        distanceMeters = dist,
-                        primaryType = primary,
-                        category = cat,
-                    )
+                            val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, loc.latitude, loc.longitude)
+                                .roundToInt()
+                                .coerceIn(0, 65535)
+                            val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, loc.latitude, loc.longitude)
+                                .roundToInt()
+                                .mod(360)
+                            val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(dto.primaryType, dto.types)
+                            val primary = dto.primaryType ?: dto.types.firstOrNull().orEmpty()
+                            val cat = ClairvoyanceProtocol.classifyCategory(primary, dto.types, iconId)
+
+                            ClairvoyanceProtocol.NearbyPoi(
+                                id = dto.id.ifBlank { "${name}_${loc.latitude}_${loc.longitude}" },
+                                name = name,
+                                lat = loc.latitude,
+                                lon = loc.longitude,
+                                iconId = iconId,
+                                bearingDeg = bearing,
+                                distanceMeters = dist,
+                                primaryType = primary,
+                                category = cat,
+                            )
+                        }
+                    }
+                    return@withContext Result.success(places)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastErr = t
+                    val isClientNonRetryable = (t is HttpStatusException && t.code in 400..499 && t.code != 429) ||
+                        t !is IOException
+                    if (isClientNonRetryable || attemptIdx == 1) {
+                        throw t
+                    }
                 }
             }
+            throw (lastErr ?: IOException("Google Places search failed"))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -215,16 +243,21 @@ class GooglePlacesClient(
         radiusMeters: Int,
         limit: Int = 20,
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val r = radiusMeters.coerceIn(100, 12_000)
             val nearR = minOf(r, 800)
             val latStr = String.format(java.util.Locale.US, "%.6f", lat)
             val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
+            val shopClause = if (r > 2500) {
+                """nwr["name"]["shop"~"^(supermarket|convenience|mall|department_store|bakery|hardware|clothes|electronics|chemist|books)$"](around:$r,$latStr,$lonStr);"""
+            } else {
+                """nwr["name"]["shop"](around:$r,$latStr,$lonStr);"""
+            }
             val query = """
-                [out:json][timeout:12];
+                [out:json][timeout:9];
                 (
                   nwr["name"]["amenity"~"^(restaurant|fast_food|cafe|bar|pub|fuel|charging_station|pharmacy|bank|hospital|clinic|cinema|theatre|ice_cream)$"](around:$r,$latStr,$lonStr);
-                  nwr["name"]["shop"](around:$r,$latStr,$lonStr);
+                  $shopClause
                   nwr["name"]["tourism"~"^(hotel|motel|museum|attraction|theme_park|viewpoint|camp_site)$"](around:$r,$latStr,$lonStr);
                   nwr["name"]["leisure"~"^(park|fitness_centre|sports_centre|stadium|bowling_alley|swimming_pool|water_park)$"](around:$r,$latStr,$lonStr);
                   nwr["name"]["amenity"~"^(place_of_worship|school|library|post_office)$"](around:$nearR,$latStr,$lonStr);
@@ -238,80 +271,102 @@ class GooglePlacesClient(
                 DEFAULT_OVERPASS_ENDPOINTS
             }
 
+            val fastClient = httpClient.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+
             var lastFailure: Throwable? = null
             for (endpoint in endpoints) {
-                val attempt = runCatching {
-                    val formBody = FormBody.Builder()
-                        .add("data", query)
-                        .build()
-                    val req = Request.Builder()
-                        .url(endpoint)
-                        .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
-                        .header("Accept", "application/json")
-                        .post(formBody)
-                        .build()
+                for (attemptIdx in 0..1) {
+                    if (attemptIdx > 0) {
+                        delay(1200L)
+                    }
+                    try {
+                        val formBody = FormBody.Builder()
+                            .add("data", query)
+                            .build()
+                        val req = Request.Builder()
+                            .url(endpoint)
+                            .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
+                            .header("Accept", "application/json")
+                            .post(formBody)
+                            .build()
 
-                    httpClient.newCall(req).execute().use { res ->
-                        val raw = res.body?.string().orEmpty()
-                        val trimmed = raw.trimStart()
-                        if (!res.isSuccessful) {
-                            throw IOException("Overpass HTTP ${res.code} at $endpoint: ${trimmed.take(160)}")
+                        val pois = fastClient.newCall(req).execute().use { res ->
+                            val raw = res.body?.string().orEmpty()
+                            val trimmed = raw.trimStart()
+                            if (!res.isSuccessful) {
+                                throw HttpStatusException(
+                                    res.code,
+                                    "Overpass HTTP ${res.code} at $endpoint: ${trimmed.take(160)}",
+                                )
+                            }
+                            if (!trimmed.startsWith("{")) {
+                                throw IOException("Overpass non-JSON response at $endpoint: ${trimmed.take(160)}")
+                            }
+                            val root = json.parseToJsonElement(raw).jsonObject
+                            val elements: JsonArray = root["elements"]?.jsonArray ?: JsonArray(emptyList())
+                            elements.mapNotNull { elem ->
+                                val obj = elem as? JsonObject ?: return@mapNotNull null
+                                val center = obj["center"] as? JsonObject
+                                val eLat = obj["lat"]?.jsonPrimitive?.doubleOrNull
+                                    ?: center?.get("lat")?.jsonPrimitive?.doubleOrNull
+                                    ?: return@mapNotNull null
+                                val eLon = obj["lon"]?.jsonPrimitive?.doubleOrNull
+                                    ?: center?.get("lon")?.jsonPrimitive?.doubleOrNull
+                                    ?: return@mapNotNull null
+                                val tags = obj["tags"] as? JsonObject ?: return@mapNotNull null
+                                val name = tags["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                if (name.isEmpty()) return@mapNotNull null
+
+                                val tagTypes = listOfNotNull(
+                                    tags["amenity"]?.jsonPrimitive?.contentOrNull,
+                                    tags["shop"]?.jsonPrimitive?.contentOrNull,
+                                    tags["tourism"]?.jsonPrimitive?.contentOrNull,
+                                    tags["leisure"]?.jsonPrimitive?.contentOrNull,
+                                )
+                                val primary = tagTypes.firstOrNull().orEmpty()
+                                val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, eLat, eLon)
+                                    .roundToInt()
+                                    .coerceIn(0, 65535)
+                                val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, eLat, eLon)
+                                    .roundToInt()
+                                    .mod(360)
+                                val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
+                                val cat = ClairvoyanceProtocol.classifyCategory(primary, tagTypes, iconId)
+                                val idStr = obj["id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${eLat}_${eLon}"
+
+                                ClairvoyanceProtocol.NearbyPoi(
+                                    id = "osm_$idStr",
+                                    name = name,
+                                    lat = eLat,
+                                    lon = eLon,
+                                    iconId = iconId,
+                                    bearingDeg = bearing,
+                                    distanceMeters = dist,
+                                    primaryType = primary,
+                                    category = cat,
+                                )
+                            }
                         }
-                        if (!trimmed.startsWith("{")) {
-                            throw IOException("Overpass non-JSON response at $endpoint: ${trimmed.take(160)}")
-                        }
-                        val root = json.parseToJsonElement(raw).jsonObject
-                        val elements: JsonArray = root["elements"]?.jsonArray ?: JsonArray(emptyList())
-                        elements.mapNotNull { elem ->
-                            val obj = elem as? JsonObject ?: return@mapNotNull null
-                            val center = obj["center"] as? JsonObject
-                            val eLat = obj["lat"]?.jsonPrimitive?.doubleOrNull
-                                ?: center?.get("lat")?.jsonPrimitive?.doubleOrNull
-                                ?: return@mapNotNull null
-                            val eLon = obj["lon"]?.jsonPrimitive?.doubleOrNull
-                                ?: center?.get("lon")?.jsonPrimitive?.doubleOrNull
-                                ?: return@mapNotNull null
-                            val tags = obj["tags"] as? JsonObject ?: return@mapNotNull null
-                            val name = tags["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                            if (name.isEmpty()) return@mapNotNull null
-
-                            val tagTypes = listOfNotNull(
-                                tags["amenity"]?.jsonPrimitive?.contentOrNull,
-                                tags["shop"]?.jsonPrimitive?.contentOrNull,
-                                tags["tourism"]?.jsonPrimitive?.contentOrNull,
-                                tags["leisure"]?.jsonPrimitive?.contentOrNull,
-                            )
-                            val primary = tagTypes.firstOrNull().orEmpty()
-                            val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, eLat, eLon)
-                                .roundToInt()
-                                .coerceIn(0, 65535)
-                            val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, eLat, eLon)
-                                .roundToInt()
-                                .mod(360)
-                            val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
-                            val cat = ClairvoyanceProtocol.classifyCategory(primary, tagTypes, iconId)
-                            val idStr = obj["id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${eLat}_${eLon}"
-
-                            ClairvoyanceProtocol.NearbyPoi(
-                                id = "osm_$idStr",
-                                name = name,
-                                lat = eLat,
-                                lon = eLon,
-                                iconId = iconId,
-                                bearingDeg = bearing,
-                                distanceMeters = dist,
-                                primaryType = primary,
-                                category = cat,
-                            )
+                        return@withContext Result.success(pois)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        lastFailure = t
+                        val retrySameMirror = attemptIdx == 0 && t is HttpStatusException && t.code == 429
+                        if (!retrySameMirror) {
+                            break
                         }
                     }
                 }
-                if (attempt.isSuccess) {
-                    return@runCatching attempt.getOrThrow()
-                }
-                lastFailure = attempt.exceptionOrNull()
             }
             throw (lastFailure ?: IOException("All OpenStreetMap Overpass mirrors failed"))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 

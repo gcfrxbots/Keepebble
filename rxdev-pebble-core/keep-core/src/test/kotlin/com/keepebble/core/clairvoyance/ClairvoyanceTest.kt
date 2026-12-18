@@ -1,5 +1,7 @@
 package com.keepebble.core.clairvoyance
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -405,5 +407,99 @@ class ClairvoyanceTest {
         assertTrue(packed.size <= ClairvoyanceProtocol.MAX_BATCH_BYTES)
         val unpacked = ClairvoyanceProtocol.unpackPoiBatch(packed)
         assertEquals(36, unpacked.size)
+    }
+
+    @Test
+    fun `searchNearbyGoogleMaps retries once on HTTP 503 and succeeds`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(503).setBody("Unavailable"))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "places": [
+                        {
+                          "id": "g_retry",
+                          "displayName": {"text": "Belethor's Goods", "languageCode": "en"},
+                          "location": {"latitude": 40.001, "longitude": -75.0},
+                          "primaryType": "store"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val client = GooglePlacesClient(googleEndpoint = server.url("/v1/places:searchNearby").toString())
+            val res = client.searchNearbyGoogleMaps("test_key_123", 40.0, -75.0, 500)
+            assertTrue(res.isSuccess)
+            assertEquals("Belethor's Goods", res.getOrThrow().single().name)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `searchNearbyOsmOverpass retries once on HTTP 429 and succeeds`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(429).setBody("Too Many Requests"))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "elements": [
+                        {
+                          "type": "node",
+                          "id": 777,
+                          "lat": 40.001,
+                          "lon": -75.0,
+                          "tags": {"name": "Drunken Huntsman", "amenity": "pub"}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val client = GooglePlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
+            val res = client.searchNearbyOsmOverpass(40.0, -75.0, 500)
+            assertTrue(res.isSuccess)
+            assertEquals("Drunken Huntsman", res.getOrThrow().single().name)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `searchNearbyOsmOverpass rethrows CancellationException cleanly`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeadersDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .setBody("""{"elements":[]}"""),
+            )
+            val client = GooglePlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
+            val job = async {
+                client.searchNearbyOsmOverpass(40.0, -75.0, 500)
+            }
+            kotlinx.coroutines.delay(50)
+            job.cancel()
+            var threwCancel = false
+            try {
+                job.await()
+            } catch (_: CancellationException) {
+                threwCancel = true
+            }
+            assertTrue(threwCancel)
+        } finally {
+            server.shutdown()
+        }
     }
 }

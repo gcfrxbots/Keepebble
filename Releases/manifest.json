@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T16:20:41Z",
+    "updatedAtUtc":  "2026-12-18T16:33:11Z",
     "core":  {
-                 "versionCode":  10,
-                 "versionName":  "1.9.0",
+                 "versionCode":  11,
+                 "versionName":  "1.9.1",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "773e451f7ea233a30046022d3737767e543299449caab80b238d79a8b8228c3b",
-                 "sizeBytes":  13430094,
-                 "notes":  "v1.9.0: Bluetooth parking auto-save with 2-min reconnect clear and destination icon overlay"
+                 "sha256":  "5b1056e72e087ebaf77574596e9a98c72fa6c125d41136de1fbdbf6dec0725a5",
+                 "sizeBytes":  13446482,
+                 "notes":  "v1.9.1: Fix Map Lookup Failed on launch (deduped fetches, retry on wake/429, Google-\u003eOSM fallback)"
              },
     "watchapps":  [
                       {

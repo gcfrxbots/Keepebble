@@ -2,9 +2,15 @@ package com.keepebble.companion.core
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
@@ -14,7 +20,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.keepebble.companion.clairvoyance.BluetoothParkingReceiver
 import com.keepebble.companion.clairvoyance.ClairvoyanceNavNotificationService
@@ -25,6 +33,7 @@ import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
 import com.keepebble.companion.data.CredentialStore
 import com.keepebble.companion.pebble.EmulatorBridgeClient
 import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
+import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
 import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
 import com.keepebble.core.clairvoyance.GooglePlacesClient
 import io.rebble.pebblekit2.client.DefaultPebbleSender
@@ -62,6 +71,7 @@ data class ActiveDestination(
     val isParking: Boolean = false,
     val fromWatch: Boolean = false,
     val startedAtMs: Long = System.currentTimeMillis(),
+    val mapsConfirmedActive: Boolean = false,
 )
 
 data class ClairvoyanceUiState(
@@ -161,6 +171,9 @@ class ClairvoyanceModule(
     private var fetchJob: Job? = null
     private var zoomDebounceJob: Job? = null
     private val excludedPoiIds = LinkedHashSet<String>()
+    @Volatile
+    private var pendingMapsLaunch: ActiveDestination? = null
+    private var unlockReceiver: BroadcastReceiver? = null
 
     private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
 
@@ -307,6 +320,7 @@ class ClairvoyanceModule(
     fun clearDestination(exitMaps: Boolean = true) {
         val hadDest = activeDestination != null
         activeDestination = null
+        cancelPendingMapsPrompt()
         if (exitMaps) {
             ClairvoyanceNavNotificationService.exitMapsNavigation()
         }
@@ -354,6 +368,9 @@ class ClairvoyanceModule(
         if (watch != null) activeWatch = watch
 
         val msgType = data.getUInt(ClairvoyanceProtocol.KEY_MSG_TYPE)?.toUByte() ?: return
+        if (msgType != ClairvoyanceProtocol.MSG_W2P_STOP) {
+            watchOpen = true
+        }
         when (msgType) {
             ClairvoyanceProtocol.MSG_W2P_START -> startCompassSession()
             ClairvoyanceProtocol.MSG_W2P_REFRESH -> {
@@ -710,7 +727,7 @@ class ClairvoyanceModule(
         isParking: Boolean = false,
         launchMaps: Boolean,
     ) {
-        activeDestination = ActiveDestination(
+        val dest = ActiveDestination(
             name = name.ifBlank { "Destination" },
             lat = lat,
             lon = lon,
@@ -719,35 +736,176 @@ class ClairvoyanceModule(
             isParking = isParking,
             fromWatch = launchMaps,
             startedAtMs = System.currentTimeMillis(),
+            mapsConfirmedActive = false,
         )
-        _uiState.update { it.copy(activeDestinationName = name.ifBlank { "Destination" }) }
-        if (launchMaps) {
-            launchGoogleMapsNavigation(lat, lon, name)
-        }
+        activeDestination = dest
+        _uiState.update { it.copy(activeDestinationName = dest.name) }
         scope.launch {
             applyCurrentSelectionAndSend()
         }
+        if (launchMaps) {
+            scope.launch {
+                launchGoogleMapsNavigationAsync(dest)
+            }
+        }
     }
 
-    private fun launchGoogleMapsNavigation(lat: Double, lon: Double, label: String) {
+    private fun buildMapsIntents(lat: Double, lon: Double, label: String): Pair<Intent, Intent> {
         val navUri = Uri.parse("google.navigation:q=$lat,$lon")
         val mapsIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
             setPackage(ClairvoyanceNavNotificationService.MAPS_PACKAGE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
         }
+        val encoded = Uri.encode(label.ifBlank { "Destination" })
+        val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon($encoded)")).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+        }
+        return mapsIntent to geoIntent
+    }
+
+    private fun tryStartMapsActivity(dest: ActiveDestination): Boolean {
+        val (mapsIntent, geoIntent) = buildMapsIntents(dest.lat, dest.lon, dest.name)
+        val launchCtx: Context = RxShutterAccessibilityService.instance ?: appContext
         val launched = runCatching {
-            appContext.startActivity(mapsIntent)
+            launchCtx.startActivity(mapsIntent)
             true
         }.getOrDefault(false)
-        if (!launched) {
-            val encoded = Uri.encode(label.ifBlank { "Destination" })
-            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon($encoded)")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching { appContext.startActivity(geoIntent) }.onFailure { err ->
-                Log.w(TAG, "Unable to launch Google Maps for navigation", err)
+        if (launched) return true
+
+        return runCatching {
+            launchCtx.startActivity(geoIntent)
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to launch Google Maps for navigation", err)
+        }.getOrDefault(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun launchGoogleMapsNavigationAsync(dest: ActiveDestination) {
+        val pm = appContext.getSystemService(PowerManager::class.java)
+        val wasOff = pm != null && !pm.isInteractive
+        runCatching {
+            pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "RxDevPebbleCore:ClairvoyanceNavWake",
+            )?.acquire(4000L)
+        }.onFailure { err ->
+            Log.w(TAG, "Destination WakeLock failed", err)
+        }
+        if (wasOff) {
+            delay(250L)
+        }
+
+        val km = appContext.getSystemService(KeyguardManager::class.java)
+        val isLocked = km?.isKeyguardLocked == true
+        val hasA11y = RxShutterAccessibilityService.instance != null
+        val launched = tryStartMapsActivity(dest)
+
+        if (isLocked || !launched || !hasA11y) {
+            pendingMapsLaunch = dest
+            registerUnlockReceiver()
+            postMapsFallbackNotification(dest)
+        }
+    }
+
+    private fun registerUnlockReceiver() {
+        if (unlockReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_PRESENT) return
+                val pending = pendingMapsLaunch
+                unregisterUnlockReceiver()
+                if (pending != null &&
+                    System.currentTimeMillis() - pending.startedAtMs <= 10 * 60_000L
+                ) {
+                    val activeCur = activeDestination
+                    if (activeCur != null && !activeCur.mapsConfirmedActive && activeCur.lat == pending.lat && activeCur.lon == pending.lon) {
+                        tryStartMapsActivity(pending)
+                    }
+                }
+                pendingMapsLaunch = null
+                cancelMapsFallbackNotification()
             }
         }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            unlockReceiver = receiver
+        }.onFailure { err ->
+            Log.w(TAG, "Failed registering unlock receiver", err)
+        }
+    }
+
+    private fun unregisterUnlockReceiver() {
+        val receiver = unlockReceiver ?: return
+        unlockReceiver = null
+        runCatching { appContext.unregisterReceiver(receiver) }
+    }
+
+    private fun postMapsFallbackNotification(dest: ActiveDestination) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(NAV_NOTIF_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                NAV_NOTIF_CHANNEL_ID,
+                "Clairvoyance Navigation",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Tap to start Google Maps navigation set from Pebble"
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val (mapsIntent, _) = buildMapsIntents(dest.lat, dest.lon, dest.name)
+        val pi = PendingIntent.getActivity(
+            appContext,
+            NAV_NOTIF_ID,
+            mapsIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(appContext, NAV_NOTIF_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_map)
+            .setContentTitle("Navigate to ${dest.name}")
+            .setContentText("Tap to open Google Maps navigation")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .build()
+        runCatching { nm.notify(NAV_NOTIF_ID, notification) }
+    }
+
+    private fun cancelMapsFallbackNotification() {
+        runCatching {
+            appContext.getSystemService(NotificationManager::class.java)?.cancel(NAV_NOTIF_ID)
+        }
+    }
+
+    private fun cancelPendingMapsPrompt() {
+        pendingMapsLaunch = null
+        unregisterUnlockReceiver()
+        cancelMapsFallbackNotification()
     }
 
     private suspend fun handleMapsNavSignal(active: Boolean, destinationHint: String?) {
@@ -755,9 +913,10 @@ class ClairvoyanceModule(
         if (!active) {
             if (currentDest != null) {
                 val graceOk = !currentDest.fromWatch ||
-                    (System.currentTimeMillis() - currentDest.startedAtMs > 5_000L)
+                    (currentDest.mapsConfirmedActive && System.currentTimeMillis() - currentDest.startedAtMs > 5_000L)
                 if (graceOk && ClairvoyanceNavNotificationService.isServiceEnabled(appContext)) {
                     activeDestination = null
+                    cancelPendingMapsPrompt()
                     _uiState.update { it.copy(activeDestinationName = null) }
                     if (watchOpen) {
                         applyCurrentSelectionAndSend()
@@ -767,7 +926,15 @@ class ClairvoyanceModule(
             return
         }
 
-        if (currentDest == null && !destinationHint.isNullOrBlank()) {
+        if (currentDest != null) {
+            if (!currentDest.mapsConfirmedActive) {
+                activeDestination = currentDest.copy(mapsConfirmedActive = true)
+            }
+            cancelPendingMapsPrompt()
+            return
+        }
+
+        if (!destinationHint.isNullOrBlank()) {
             val loc = getBestLastKnownLocation() ?: lastFetchLocation
             if (loc != null && Geocoder.isPresent()) {
                 @Suppress("DEPRECATION")
@@ -794,6 +961,7 @@ class ClairvoyanceModule(
                         isParking = false,
                         fromWatch = false,
                         startedAtMs = System.currentTimeMillis(),
+                        mapsConfirmedActive = true,
                     )
                     _uiState.update { it.copy(activeDestinationName = destinationHint) }
                     if (watchOpen) {
@@ -1172,6 +1340,8 @@ class ClairvoyanceModule(
     companion object {
         const val MODULE_ID = "clairvoyance"
         private const val TAG = "ClairvoyanceModule"
+        private const val NAV_NOTIF_CHANNEL_ID = "clairvoyance_nav_launch"
+        private const val NAV_NOTIF_ID = 4208
         private val AUTO_EXPAND_STEPS = intArrayOf(500, 1600, 3200, 6400, 12000)
     }
 }

@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T17:12:40Z",
+    "updatedAtUtc":  "2026-12-18T17:28:00Z",
     "core":  {
-                 "versionCode":  13,
-                 "versionName":  "1.10.0",
+                 "versionCode":  14,
+                 "versionName":  "1.10.1",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "dc0ca53dc1e6bb2e686ff9966f818ecaaefe6f6fe45a0ee68bc81df25c4dd0ef",
-                 "sizeBytes":  13446482,
-                 "notes":  "v1.10.0: 64-POI support with bidirectional sync, Find New POIs, and launch auto-range expansion"
+                 "sha256":  "ca26994af7d7d294afbcd79d48580263c0f3eb393929440746c3006607932953",
+                 "sizeBytes":  13446478,
+                 "notes":  "v1.10.1: Fix setting Clairvoyance destination while phone screen is off or locked"
              },
     "watchapps":  [
                       {

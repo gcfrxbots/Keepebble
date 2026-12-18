@@ -28,6 +28,8 @@ import com.keepebble.companion.clairvoyance.BluetoothParkingReceiver
 import com.keepebble.companion.clairvoyance.ClairvoyanceNavNotificationService
 import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
 import com.keepebble.companion.clairvoyance.ClairvoyanceSettings
+import com.keepebble.companion.clairvoyance.MapsNavigationSnapshot
+import com.keepebble.companion.clairvoyance.MapsNavigationTracker
 import com.keepebble.companion.clairvoyance.ParkingClearWorker
 import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
 import com.keepebble.companion.data.CredentialStore
@@ -35,7 +37,9 @@ import com.keepebble.companion.pebble.EmulatorBridgeClient
 import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
 import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
 import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
+import com.keepebble.core.clairvoyance.DestinationHintConfidence
 import com.keepebble.core.clairvoyance.GooglePlacesClient
+import com.keepebble.core.clairvoyance.MapsNavigationParser
 import io.rebble.pebblekit2.client.DefaultPebbleSender
 import io.rebble.pebblekit2.common.model.PebbleDictionary
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
@@ -72,6 +76,8 @@ data class ActiveDestination(
     val fromWatch: Boolean = false,
     val startedAtMs: Long = System.currentTimeMillis(),
     val mapsConfirmedActive: Boolean = false,
+    val externalQueryKey: String? = null,
+    val externalConfidence: DestinationHintConfidence = DestinationHintConfidence.NONE,
 )
 
 data class ClairvoyanceUiState(
@@ -83,6 +89,8 @@ data class ClairvoyanceUiState(
     val hasBluetoothPermission: Boolean = false,
     val pairedBluetoothDevices: List<PairedBluetoothDevice> = emptyList(),
     val navListenerEnabled: Boolean = false,
+    val mapsAccessibilityEnabled: Boolean = false,
+    val mapsNavDetected: Boolean = false,
     val activeDestinationName: String? = null,
     val currentSpeedTier: ClairvoyanceProtocol.SpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT,
     val searchRadiusMeters: Int = ClairvoyanceProtocol.SpeedTier.FOOT.radiusMeters,
@@ -110,8 +118,10 @@ class ClairvoyanceModule(
     private val appContext = context.applicationContext
     private val locationManager = appContext.getSystemService(LocationManager::class.java)
     private val sendMutex = Mutex()
+    private val batchSendMutex = Mutex()
     private val sessionMutex = Mutex()
     private val fetchMutex = Mutex()
+    private val navResolveMutex = Mutex()
     private val headingTracker = PhoneHeadingTracker(appContext) { deg ->
         scope.launch {
             sendPhoneHeadingIfNeeded(deg)
@@ -130,6 +140,7 @@ class ClairvoyanceModule(
             hasBluetoothPermission = checkBluetoothPermission(),
             pairedBluetoothDevices = loadPairedBluetoothDevices(),
             navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
+            mapsAccessibilityEnabled = RxShutterAccessibilityService.isConnected.value,
         ),
     )
     val uiState: StateFlow<ClairvoyanceUiState> = _uiState.asStateFlow()
@@ -174,6 +185,12 @@ class ClairvoyanceModule(
     @Volatile
     private var pendingMapsLaunch: ActiveDestination? = null
     private var unlockReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var lastFailedNavKey: String? = null
+    @Volatile
+    private var lastFailedNavAtMs: Long = 0L
+    @Volatile
+    private var pendingExternalNavRetry: Boolean = false
 
     private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
 
@@ -195,8 +212,13 @@ class ClairvoyanceModule(
             }
         }
         scope.launch(Dispatchers.IO) {
-            ClairvoyanceNavNotificationService.navState.collect { sig ->
-                handleMapsNavSignal(sig.active, sig.destinationHint)
+            MapsNavigationTracker.state.collect { snap ->
+                handleMapsNavSnapshot(snap, forceRetry = false)
+            }
+        }
+        scope.launch {
+            RxShutterAccessibilityService.isConnected.collect { connected ->
+                _uiState.update { it.copy(mapsAccessibilityEnabled = connected) }
             }
         }
     }
@@ -214,6 +236,8 @@ class ClairvoyanceModule(
                 hasBluetoothPermission = checkBluetoothPermission(),
                 pairedBluetoothDevices = loadPairedBluetoothDevices(),
                 navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
+                mapsAccessibilityEnabled = RxShutterAccessibilityService.isConnected.value,
+                mapsNavDetected = MapsNavigationTracker.state.value.navActive,
                 activeDestinationName = activeDestination?.name,
             )
         }
@@ -320,7 +344,10 @@ class ClairvoyanceModule(
     fun clearDestination(exitMaps: Boolean = true) {
         val hadDest = activeDestination != null
         activeDestination = null
+        pendingExternalNavRetry = false
+        lastFailedNavKey = null
         cancelPendingMapsPrompt()
+        MapsNavigationTracker.onManualClear()
         if (exitMaps) {
             ClairvoyanceNavNotificationService.exitMapsNavigation()
         }
@@ -490,6 +517,16 @@ class ClairvoyanceModule(
         syncHeadingTrackerState(st)
 
         val initialLoc = getBestLastKnownLocation()
+        ClairvoyanceNavNotificationService.refreshNow()
+        RxShutterAccessibilityService.instance?.inspectMapsWindowNow()
+        scope.launch(Dispatchers.IO) {
+            handleMapsNavSnapshot(
+                snap = MapsNavigationTracker.state.value,
+                forceRetry = true,
+                locationOverride = initialLoc,
+            )
+        }
+
         if (cachedCandidates.isNotEmpty() || activeDestination != null || st.hasSavedParking) {
             applyCurrentSelectionAndSend(locationOverride = initialLoc)
         } else {
@@ -579,6 +616,16 @@ class ClairvoyanceModule(
         }
         if (!launchedFetch && (selectedPois.isNotEmpty() || activeDestination != null || settings.hasSavedParking) && watchOpen) {
             applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
+        }
+        val navSnap = MapsNavigationTracker.state.value
+        if (navSnap.navActive && (activeDestination == null || pendingExternalNavRetry)) {
+            scope.launch(Dispatchers.IO) {
+                handleMapsNavSnapshot(
+                    snap = navSnap,
+                    forceRetry = false,
+                    locationOverride = location,
+                )
+            }
         }
     }
 
@@ -740,6 +787,11 @@ class ClairvoyanceModule(
             mapsConfirmedActive = false,
         )
         activeDestination = dest
+        pendingExternalNavRetry = false
+        lastFailedNavKey = null
+        if (launchMaps) {
+            MapsNavigationTracker.onWatchLaunchedDestination(dest.name, dest.startedAtMs)
+        }
         _uiState.update { it.copy(activeDestinationName = dest.name) }
         scope.launch {
             applyCurrentSelectionAndSend()
@@ -909,68 +961,223 @@ class ClairvoyanceModule(
         cancelMapsFallbackNotification()
     }
 
-    private suspend fun handleMapsNavSignal(active: Boolean, destinationHint: String?) {
+    private suspend fun handleMapsNavSnapshot(
+        snap: MapsNavigationSnapshot,
+        forceRetry: Boolean,
+        locationOverride: Location? = null,
+    ) = navResolveMutex.withLock {
+        _uiState.update { it.copy(mapsNavDetected = snap.navActive) }
+
         val currentDest = activeDestination
-        if (!active) {
+        if (!snap.navActive) {
+            pendingExternalNavRetry = false
+            lastFailedNavKey = null
             if (currentDest != null) {
                 val graceOk = !currentDest.fromWatch ||
                     (currentDest.mapsConfirmedActive && System.currentTimeMillis() - currentDest.startedAtMs > 5_000L)
-                if (graceOk && ClairvoyanceNavNotificationService.isServiceEnabled(appContext)) {
+                val canAutoClear = ClairvoyanceNavNotificationService.isServiceEnabled(appContext) ||
+                    RxShutterAccessibilityService.isConnected.value
+                if (graceOk && canAutoClear) {
                     activeDestination = null
                     cancelPendingMapsPrompt()
                     _uiState.update { it.copy(activeDestinationName = null) }
                     if (watchOpen) {
-                        applyCurrentSelectionAndSend()
+                        applyCurrentSelectionAndSend(locationOverride = locationOverride)
                     }
                 }
             }
-            return
+            return@withLock
         }
 
-        if (currentDest != null) {
-            if (!currentDest.mapsConfirmedActive) {
-                activeDestination = currentDest.copy(mapsConfirmedActive = true)
-            }
+        if (currentDest != null && !currentDest.mapsConfirmedActive) {
+            activeDestination = currentDest.copy(mapsConfirmedActive = true)
             cancelPendingMapsPrompt()
-            return
         }
 
-        if (!destinationHint.isNullOrBlank()) {
-            val loc = getBestLastKnownLocation() ?: lastFetchLocation
-            if (loc != null && Geocoder.isPresent()) {
-                @Suppress("DEPRECATION")
-                val match = runCatching {
-                    Geocoder(appContext, Locale.getDefault()).getFromLocationName(
-                        destinationHint,
-                        1,
-                        (loc.latitude - 1.5).coerceAtLeast(-89.9),
-                        (loc.longitude - 1.5).coerceAtLeast(-179.9),
-                        (loc.latitude + 1.5).coerceAtMost(89.9),
-                        (loc.longitude + 1.5).coerceAtMost(179.9),
-                    )
-                }.getOrNull()?.firstOrNull()
-                if (match != null) {
-                    val nearbyMatch = cachedCandidates.firstOrNull { cand ->
-                        ClairvoyanceProtocol.haversineMeters(match.latitude, match.longitude, cand.lat, cand.lon) <= 60.0
-                    }
-                    activeDestination = ActiveDestination(
-                        name = destinationHint,
-                        lat = match.latitude,
-                        lon = match.longitude,
-                        iconId = nearbyMatch?.iconId ?: ClairvoyanceProtocol.ICON_QUEST_MARKER,
-                        sourcePoiId = nearbyMatch?.id,
-                        isParking = false,
-                        fromWatch = false,
-                        startedAtMs = System.currentTimeMillis(),
-                        mapsConfirmedActive = true,
-                    )
-                    _uiState.update { it.copy(activeDestinationName = destinationHint) }
-                    if (watchOpen) {
-                        applyCurrentSelectionAndSend()
-                    }
-                }
+        val query = snap.destinationQuery?.trim()?.takeIf { it.isNotEmpty() } ?: return@withLock
+        val displayName = snap.destinationDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: query
+        val normQuery = normalizePlaceQuery(query)
+        val queryKey = "$normQuery|${snap.navSessionId}"
+
+        val curAfterConfirm = activeDestination
+        val shouldResolve = when {
+            curAfterConfirm == null -> true
+            curAfterConfirm.fromWatch -> {
+                snap.destinationConfidence == DestinationHintConfidence.HIGH &&
+                    snap.destinationUpdatedAtMs > curAfterConfirm.startedAtMs + 4_000L &&
+                    normalizePlaceQuery(displayName) != normalizePlaceQuery(curAfterConfirm.name)
+            }
+            else -> {
+                normQuery != curAfterConfirm.externalQueryKey &&
+                    (
+                        snap.destinationConfidence.ordinal >= curAfterConfirm.externalConfidence.ordinal ||
+                            snap.destinationUpdatedAtMs > curAfterConfirm.startedAtMs + 3_000L
+                        )
             }
         }
+        if (!shouldResolve) {
+            return@withLock
+        }
+
+        val now = System.currentTimeMillis()
+        if (!forceRetry && queryKey == lastFailedNavKey && (now - lastFailedNavAtMs) < 10_000L) {
+            return@withLock
+        }
+
+        val loc = locationOverride ?: getBestLastKnownLocation() ?: lastFetchLocation
+        if (loc == null) {
+            pendingExternalNavRetry = true
+            return@withLock
+        }
+
+        val resolved = resolveDestinationPlace(
+            query = query,
+            displayName = displayName,
+            loc = loc,
+            expectedRouteDistanceMeters = snap.remainingDistanceMeters,
+        )
+        if (resolved != null) {
+            val resolvedIcon = if (resolved.iconId in 2..62) {
+                resolved.iconId
+            } else {
+                ClairvoyanceProtocol.ICON_QUEST_MARKER
+            }
+            val nextDest = ActiveDestination(
+                name = displayName.ifBlank { resolved.name },
+                lat = resolved.lat,
+                lon = resolved.lon,
+                iconId = resolvedIcon,
+                sourcePoiId = resolved.id.takeIf { it.isNotBlank() },
+                isParking = false,
+                fromWatch = false,
+                startedAtMs = System.currentTimeMillis(),
+                mapsConfirmedActive = true,
+                externalQueryKey = normQuery,
+                externalConfidence = snap.destinationConfidence,
+            )
+            activeDestination = nextDest
+            pendingExternalNavRetry = false
+            lastFailedNavKey = null
+            _uiState.update { it.copy(activeDestinationName = nextDest.name) }
+            applyCurrentSelectionAndSend(locationOverride = loc)
+        } else {
+            lastFailedNavKey = queryKey
+            lastFailedNavAtMs = now
+            pendingExternalNavRetry = true
+        }
+    }
+
+    private suspend fun resolveDestinationPlace(
+        query: String,
+        displayName: String,
+        loc: Location,
+        expectedRouteDistanceMeters: Int?,
+    ): ClairvoyanceProtocol.NearbyPoi? {
+        val normDisplay = normalizePlaceQuery(displayName)
+        val normQuery = normalizePlaceQuery(query)
+
+        // 1) Fast exact/strong local cache match
+        if (cachedCandidates.isNotEmpty()) {
+            val relCached = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
+            val cacheMatches = relCached.filter { cand ->
+                val normCand = normalizePlaceQuery(cand.name)
+                normCand.isNotEmpty() && (
+                    normCand == normDisplay ||
+                        normCand == normQuery ||
+                        (normDisplay.length >= 4 && (normCand.contains(normDisplay) || normDisplay.contains(normCand)))
+                    )
+            }
+            if (cacheMatches.isNotEmpty()) {
+                val pick = MapsNavigationParser.pickBestDestinationCandidate(
+                    cacheMatches,
+                    displayName,
+                    expectedRouteDistanceMeters,
+                )
+                if (pick != null) return pick
+            }
+        }
+
+        // 2) Google Places Text Search (New) when API key is configured
+        val apiKey = credentialStore.getGoogleMapsApiKey()
+        if (!apiKey.isNullOrBlank()) {
+            val gRes = placesClient.searchTextGoogleMaps(
+                apiKey = apiKey,
+                query = query,
+                lat = loc.latitude,
+                lon = loc.longitude,
+                radiusMeters = 50_000,
+                maxResultCount = 5,
+            )
+            val gPick = MapsNavigationParser.pickBestDestinationCandidate(
+                gRes.getOrDefault(emptyList()),
+                displayName,
+                expectedRouteDistanceMeters,
+            )
+            if (gPick != null) return gPick
+        }
+
+        // 3) Komoot Photon text search fallback (works without API key)
+        val pRes = placesClient.searchTextPhotonOsm(
+            query = query,
+            lat = loc.latitude,
+            lon = loc.longitude,
+            limit = 5,
+        )
+        val pPick = MapsNavigationParser.pickBestDestinationCandidate(
+            pRes.getOrDefault(emptyList()),
+            displayName,
+            expectedRouteDistanceMeters,
+        )
+        if (pPick != null) return pPick
+
+        // 4) Android Geocoder final fallback (good for raw street addresses)
+        if (Geocoder.isPresent()) {
+            @Suppress("DEPRECATION")
+            val geoAddresses = runCatching {
+                Geocoder(appContext, Locale.getDefault()).getFromLocationName(
+                    query,
+                    5,
+                    (loc.latitude - 1.5).coerceAtLeast(-89.9),
+                    (loc.longitude - 1.5).coerceAtLeast(-179.9),
+                    (loc.latitude + 1.5).coerceAtMost(89.9),
+                    (loc.longitude + 1.5).coerceAtMost(179.9),
+                )
+            }.getOrNull().orEmpty()
+
+            if (geoAddresses.isNotEmpty()) {
+                val geoPois = geoAddresses.mapIndexed { idx, addr ->
+                    val dist = ClairvoyanceProtocol.haversineMeters(loc.latitude, loc.longitude, addr.latitude, addr.longitude)
+                        .roundToInt()
+                        .coerceIn(0, 65535)
+                    val bearing = ClairvoyanceProtocol.initialBearingDeg(loc.latitude, loc.longitude, addr.latitude, addr.longitude)
+                        .roundToInt()
+                        .mod(360)
+                    val label = addr.featureName?.takeIf { it.isNotBlank() } ?: displayName
+                    ClairvoyanceProtocol.NearbyPoi(
+                        id = "geo_$idx",
+                        name = label,
+                        lat = addr.latitude,
+                        lon = addr.longitude,
+                        iconId = ClairvoyanceProtocol.ICON_QUEST_MARKER,
+                        bearingDeg = bearing,
+                        distanceMeters = dist,
+                    )
+                }
+                val geoPick = MapsNavigationParser.pickBestDestinationCandidate(
+                    geoPois,
+                    displayName,
+                    expectedRouteDistanceMeters,
+                )
+                if (geoPick != null) return geoPick
+            }
+        }
+        return null
+    }
+
+    private fun normalizePlaceQuery(raw: String): String {
+        return raw.lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .trim()
     }
 
     private suspend fun handleFindNewPois() {
@@ -1241,7 +1448,7 @@ class ClairvoyanceModule(
         tier: ClairvoyanceProtocol.SpeedTier,
         headingMode: UByte,
         pois: List<ClairvoyanceProtocol.NearbyPoi>,
-    ) {
+    ) = batchSendMutex.withLock {
         val currentMaxPois = prefs.load().maxPois.coerceIn(6, ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
         lastSentPois = pois.take(ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
         val chunks = ClairvoyanceProtocol.packPoiBatches(lastSentPois, maxBytesPerChunk = ClairvoyanceProtocol.MAX_BATCH_BYTES)

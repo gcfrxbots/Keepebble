@@ -638,6 +638,13 @@ private fun RxDevPebbleCoreApp(
                         },
                     )
                 },
+                onOpenAccessibilitySettings = {
+                    context.startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                },
                 onClearDestination = {
                     clairvoyanceModule.clearDestination()
                 },
@@ -2807,6 +2814,7 @@ private fun ClairvoyanceScreen(
     onToggleOsmFallback: (Boolean) -> Unit,
     onSaveApiKey: (String?) -> Unit,
     onOpenNavAccessSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onClearDestination: () -> Unit,
     onMovePriority: (Int, Int) -> Unit,
     onResetPriorities: () -> Unit,
@@ -3088,7 +3096,9 @@ private fun ClairvoyanceScreen(
             }
 
             item {
-                RxCard(borderColor = if (state.navListenerEnabled) RxBorder else RxRedDeep) {
+                val syncReady = state.navListenerEnabled || state.mapsAccessibilityEnabled
+                val bothSyncOn = state.navListenerEnabled && state.mapsAccessibilityEnabled
+                RxCard(borderColor = if (bothSyncOn) RxBorder else RxRedDeep) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3097,20 +3107,34 @@ private fun ClairvoyanceScreen(
                         ) {
                             Text("Google Maps Destination", fontWeight = FontWeight.Bold, color = RxTextPrimary)
                             StatusPill(
-                                label = if (state.activeDestinationName != null) {
-                                    "Active"
-                                } else if (state.navListenerEnabled) {
-                                    "Nav Sync On"
-                                } else {
-                                    "Optional Sync"
+                                label = when {
+                                    state.activeDestinationName != null -> "Active"
+                                    state.mapsNavDetected -> "Maps Active"
+                                    syncReady -> "Live Sync Ready"
+                                    else -> "Setup Needed"
                                 },
-                                textColor = if (state.activeDestinationName != null || state.navListenerEnabled) RxActiveGreen else RxAmber,
-                                containerColor = if (state.activeDestinationName != null || state.navListenerEnabled) RxActiveGreenBg else RxCharcoalElevated,
+                                textColor = when {
+                                    state.activeDestinationName != null || syncReady -> RxActiveGreen
+                                    state.mapsNavDetected -> RxAmber
+                                    else -> RxRedBright
+                                },
+                                containerColor = when {
+                                    state.activeDestinationName != null || syncReady -> RxActiveGreenBg
+                                    state.mapsNavDetected -> RxAmberBg
+                                    else -> RxRedContainer
+                                },
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Hold SELECT for 2 seconds on any centered location on your watch to navigate in Google Maps, or hold SELECT on Destination to cancel navigation. Enable Notification Access to mirror active Google Maps routes onto the Quest Marker automatically.",
+                            text = "Notification Access: ${if (state.navListenerEnabled) "On" else "Off"} · Maps UI Reader: ${if (state.mapsAccessibilityEnabled) "On" else "Off"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (bothSyncOn) RxActiveGreen else RxAmber,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Hold SELECT for 2 seconds on any centered location on your watch to navigate in Google Maps, or hold SELECT on Destination to cancel navigation. Enable both Notification Access and Accessibility so destinations set directly in Google Maps appear automatically on the watch (even live while Clairvoyance is open).",
                             style = MaterialTheme.typography.bodySmall,
                             color = RxTextSecondary,
                         )
@@ -3129,7 +3153,7 @@ private fun ClairvoyanceScreen(
                                     onClick = onOpenNavAccessSettings,
                                     colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
                                 ) {
-                                    Text("Enable Maps Sync")
+                                    Text("Notification Access")
                                 }
                             } else {
                                 OutlinedButton(
@@ -3139,13 +3163,22 @@ private fun ClairvoyanceScreen(
                                     Text("Notification Settings")
                                 }
                             }
-                            if (!state.activeDestinationName.isNullOrBlank()) {
-                                OutlinedButton(
-                                    onClick = onClearDestination,
-                                    border = BorderStroke(1.dp, RxBorder),
+                            if (!state.mapsAccessibilityEnabled) {
+                                Button(
+                                    onClick = onOpenAccessibilitySettings,
+                                    colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
                                 ) {
-                                    Text("Clear Destination")
+                                    Text("Maps UI Reader")
                                 }
+                            }
+                        }
+                        if (!state.activeDestinationName.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onClearDestination,
+                                border = BorderStroke(1.dp, RxBorder),
+                            ) {
+                                Text("Clear Destination")
                             }
                         }
                     }

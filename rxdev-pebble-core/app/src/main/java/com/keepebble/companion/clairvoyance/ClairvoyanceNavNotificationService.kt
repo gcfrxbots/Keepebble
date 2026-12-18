@@ -6,6 +6,13 @@ import android.content.Context
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
+import com.keepebble.core.clairvoyance.MapsNavigationParser
+import com.keepebble.core.clairvoyance.ParsedMapsNotification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,7 +25,7 @@ data class MapsNavigationSignal(
 
 /**
  * Passively observes ongoing Google Maps turn-by-turn navigation notifications
- * so Clairvoyance can keep the active "Destination" Quest Marker on the watch
+ * so Clairvoyance can keep the active destination Quest Marker on the watch
  * compass whenever navigation is active on the phone.
  */
 class ClairvoyanceNavNotificationService : NotificationListenerService() {
@@ -27,6 +34,18 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
         super.onListenerConnected()
         activeInstance = this
         syncFromActiveNotifications()
+    }
+
+    override fun onListenerDisconnected() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        MapsNavigationTracker.onNotificationUpdate(
+            active = false,
+            parsed = ParsedMapsNotification(isNavigation = false),
+            listenerConnected = false,
+        )
+        super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
@@ -38,12 +57,21 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn?.packageName != MAPS_PACKAGE) return
-        if (isMapsNavigationNotification(sbn)) {
-            val hint = extractDestinationHint(sbn.notification)
+        val n = sbn.notification ?: return
+        val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || sbn.isOngoing
+        if (!ongoing) return
+
+        val parsed = parseNotification(this, sbn)
+        if (parsed.isNavigation) {
             _navState.value = MapsNavigationSignal(
                 active = true,
-                destinationHint = hint,
+                destinationHint = parsed.destinationHint,
                 updatedAtMs = System.currentTimeMillis(),
+            )
+            MapsNavigationTracker.onNotificationUpdate(
+                active = true,
+                parsed = parsed,
+                listenerConnected = true,
             )
         }
     }
@@ -55,18 +83,40 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
 
     private fun syncFromActiveNotifications() {
         val active = runCatching { activeNotifications }.getOrNull().orEmpty()
-        val navSbn = active.firstOrNull { it.packageName == MAPS_PACKAGE && isMapsNavigationNotification(it) }
-        if (navSbn != null) {
+        var bestParsed: ParsedMapsNotification? = null
+        for (sbn in active) {
+            if (sbn.packageName != MAPS_PACKAGE) continue
+            val n = sbn.notification ?: continue
+            val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || sbn.isOngoing
+            if (!ongoing) continue
+            val parsed = parseNotification(this, sbn)
+            if (parsed.isNavigation) {
+                bestParsed = parsed
+                break
+            }
+        }
+
+        if (bestParsed != null) {
             _navState.value = MapsNavigationSignal(
                 active = true,
-                destinationHint = extractDestinationHint(navSbn.notification),
+                destinationHint = bestParsed.destinationHint,
                 updatedAtMs = System.currentTimeMillis(),
+            )
+            MapsNavigationTracker.onNotificationUpdate(
+                active = true,
+                parsed = bestParsed,
+                listenerConnected = true,
             )
         } else {
             _navState.value = MapsNavigationSignal(
                 active = false,
                 destinationHint = null,
                 updatedAtMs = System.currentTimeMillis(),
+            )
+            MapsNavigationTracker.onNotificationUpdate(
+                active = false,
+                parsed = ParsedMapsNotification(isNavigation = false),
+                listenerConnected = true,
             )
         }
     }
@@ -80,11 +130,17 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
         private val _navState = MutableStateFlow(MapsNavigationSignal())
         val navState: StateFlow<MapsNavigationSignal> = _navState.asStateFlow()
 
+        fun isListenerConnected(): Boolean = activeInstance != null
+
+        fun refreshNow() {
+            activeInstance?.syncFromActiveNotifications()
+        }
+
         fun exitMapsNavigation(): Boolean {
             val service = activeInstance ?: return false
             val active = runCatching { service.activeNotifications }.getOrNull().orEmpty()
             val navSbn = active.firstOrNull {
-                it.packageName == MAPS_PACKAGE && isMapsNavigationNotification(it)
+                it.packageName == MAPS_PACKAGE && isMapsNavigationNotification(it, service)
             } ?: return false
             val exitAction = navSbn.notification?.actions?.firstOrNull { act ->
                 val label = act.title?.toString()?.lowercase().orEmpty()
@@ -105,53 +161,91 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
             return flat.split(':').any { it.equals(target, ignoreCase = true) }
         }
 
-        internal fun isMapsNavigationNotification(sbn: StatusBarNotification): Boolean {
+        internal fun isMapsNavigationNotification(
+            sbn: StatusBarNotification,
+            context: Context? = null,
+        ): Boolean {
             val n = sbn.notification ?: return false
             if ((n.flags and Notification.FLAG_ONGOING_EVENT) == 0 && !sbn.isOngoing) return false
-
-            val hasExitAction = n.actions?.any { act ->
-                val label = act.title?.toString()?.lowercase().orEmpty()
-                label.contains("exit") || label.contains("stop navigation")
-            } == true
-            if (hasExitAction) return true
-
-            val extras = n.extras ?: return false
-            val combined = buildString {
-                append(extras.getCharSequence(Notification.EXTRA_TITLE) ?: "")
-                append(' ')
-                append(extras.getCharSequence(Notification.EXTRA_TEXT) ?: "")
-                append(' ')
-                append(extras.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: "")
-                append(' ')
-                append(extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: "")
-            }.lowercase()
-
-            return combined.contains("exit navigation") ||
-                combined.contains("min") && (combined.contains("mi") || combined.contains("km")) ||
-                combined.contains("rerouting")
+            return parseNotification(context, sbn).isNavigation
         }
 
-        internal fun extractDestinationHint(n: Notification): String? {
-            val extras = n.extras ?: return null
-            val candidates = listOfNotNull(
-                extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
-                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        internal fun parseNotification(
+            context: Context?,
+            sbn: StatusBarNotification,
+        ): ParsedMapsNotification {
+            val n = sbn.notification ?: return ParsedMapsNotification(isNavigation = false)
+            val hasExitAction = n.actions?.any { act ->
+                val label = act.title?.toString()?.lowercase().orEmpty()
+                label.contains("exit") || label.contains("stop navigation") || label.contains("close navigation")
+            } == true
+            val isNavCategory = n.category == Notification.CATEGORY_NAVIGATION
+            val texts = extractNotificationTexts(context, n)
+            return MapsNavigationParser.parseNotificationTexts(
+                texts = texts,
+                hasExitAction = hasExitAction,
+                isNavigationCategory = isNavCategory,
             )
-            for (raw in candidates) {
-                val cleaned = raw.trim()
-                if (cleaned.isEmpty()) continue
-                val towardIdx = cleaned.indexOf("toward ", ignoreCase = true)
-                if (towardIdx >= 0) {
-                    val after = cleaned.substring(towardIdx + 7).substringBefore("·").substringBefore("\n").trim()
-                    if (after.length >= 2) return after
+        }
+
+        @Suppress("DEPRECATION")
+        internal fun extractNotificationTexts(context: Context?, n: Notification): List<String> {
+            val out = ArrayList<String>(12)
+            val extras = n.extras
+            if (extras != null) {
+                listOf(
+                    Notification.EXTRA_SUB_TEXT,
+                    Notification.EXTRA_TITLE,
+                    Notification.EXTRA_TITLE_BIG,
+                    Notification.EXTRA_TEXT,
+                    Notification.EXTRA_BIG_TEXT,
+                    Notification.EXTRA_SUMMARY_TEXT,
+                    Notification.EXTRA_INFO_TEXT,
+                ).forEach { key ->
+                    extras.getCharSequence(key)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        out.add(it)
+                    }
                 }
-                val toIdx = cleaned.indexOf("To ", ignoreCase = false)
-                if (toIdx == 0 && cleaned.length > 3) {
-                    return cleaned.substring(3).substringBefore("·").trim()
+                extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { cs ->
+                    cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
                 }
             }
-            return null
+
+            if (context != null) {
+                extractRemoteViewTexts(context, n.bigContentView, out)
+                extractRemoteViewTexts(context, n.contentView, out)
+            }
+            return out.distinct()
+        }
+
+        private fun extractRemoteViewTexts(
+            context: Context,
+            remoteViews: RemoteViews?,
+            out: MutableList<String>,
+        ) {
+            if (remoteViews == null) return
+            runCatching {
+                val pkgCtx = context.createPackageContext(MAPS_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
+                val parent = FrameLayout(pkgCtx)
+                val inflated = remoteViews.apply(pkgCtx, parent)
+                val queue = ArrayDeque<View>()
+                queue.addLast(inflated)
+                var visited = 0
+                while (queue.isNotEmpty() && visited < 80) {
+                    val v = queue.removeFirst()
+                    visited++
+                    if (v is TextView) {
+                        val t = v.text?.toString()?.trim()
+                        if (!t.isNullOrEmpty()) {
+                            out.add(t)
+                        }
+                    } else if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            v.getChildAt(i)?.let { queue.addLast(it) }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.cos
@@ -39,7 +40,15 @@ class GooglePlacesClient(
     private val json: Json = defaultJson,
     private val overpassEndpoints: List<String>? = null,
     private val photonEndpoint: String = PHOTON_REVERSE_URL,
+    private val googleTextSearchEndpoint: String = GOOGLE_TEXT_SEARCH_URL,
+    private val photonSearchEndpoint: String = PHOTON_SEARCH_URL,
 ) {
+    @Serializable
+    private data class TextSearchRequest(
+        val textQuery: String,
+        val maxResultCount: Int,
+        val locationBias: LocationRestriction,
+    )
     @Serializable
     private data class NearbySearchRequest(
         val maxResultCount: Int,
@@ -258,6 +267,181 @@ class GooglePlacesClient(
                 Result.success(merged)
             }
             else -> r2
+        }
+    }
+
+    suspend fun searchTextGoogleMaps(
+        apiKey: String,
+        query: String,
+        lat: Double,
+        lon: Double,
+        radiusMeters: Int = 50_000,
+        maxResultCount: Int = 5,
+    ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
+        try {
+            val cleanKey = apiKey.trim()
+            val cleanQuery = query.trim()
+            require(cleanKey.isNotEmpty()) { "Google Maps API key is required" }
+            require(cleanQuery.isNotEmpty()) { "Search query is required" }
+
+            val clampedRadius = radiusMeters.coerceIn(100, 50_000).toDouble()
+            val payload = TextSearchRequest(
+                textQuery = cleanQuery,
+                maxResultCount = maxResultCount.coerceIn(1, 20),
+                locationBias = LocationRestriction(
+                    circle = CircleRegion(
+                        center = LatLngLiteral(latitude = lat, longitude = lon),
+                        radius = clampedRadius,
+                    ),
+                ),
+            )
+            val bodyJson = json.encodeToString(TextSearchRequest.serializer(), payload)
+            val req = Request.Builder()
+                .url(googleTextSearchEndpoint)
+                .header("X-Goog-Api-Key", cleanKey)
+                .header(
+                    "X-Goog-FieldMask",
+                    "places.id,places.displayName,places.location,places.primaryType,places.types",
+                )
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val places = httpClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    throw HttpStatusException(res.code, "Google Text Search HTTP ${res.code}: ${raw.take(220)}")
+                }
+                val parsed = json.decodeFromString(NearbySearchResponse.serializer(), raw)
+                parsed.places.mapNotNull { dto ->
+                    val name = dto.displayName?.text?.trim().orEmpty()
+                    val loc = dto.location ?: return@mapNotNull null
+                    if (name.isEmpty()) return@mapNotNull null
+
+                    val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, loc.latitude, loc.longitude)
+                        .roundToInt()
+                        .coerceIn(0, 65535)
+                    val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, loc.latitude, loc.longitude)
+                        .roundToInt()
+                        .mod(360)
+                    val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(dto.primaryType, dto.types)
+                    val primary = dto.primaryType ?: dto.types.firstOrNull().orEmpty()
+                    val cat = ClairvoyanceProtocol.classifyCategory(primary, dto.types, iconId)
+
+                    ClairvoyanceProtocol.NearbyPoi(
+                        id = dto.id.ifBlank { "${name}_${loc.latitude}_${loc.longitude}" },
+                        name = name,
+                        lat = loc.latitude,
+                        lon = loc.longitude,
+                        iconId = iconId,
+                        bearingDeg = bearing,
+                        distanceMeters = dist,
+                        primaryType = primary,
+                        category = cat,
+                    )
+                }
+            }
+            Result.success(places)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun searchTextPhotonOsm(
+        query: String,
+        lat: Double,
+        lon: Double,
+        limit: Int = 5,
+    ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
+        try {
+            val cleanQuery = query.trim()
+            require(cleanQuery.isNotEmpty()) { "Search query is required" }
+
+            val cap = limit.coerceIn(1, 10)
+            val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8")
+            val latStr = String.format(java.util.Locale.US, "%.6f", lat)
+            val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
+            val url = "$photonSearchEndpoint?q=$encodedQuery&lat=$latStr&lon=$lonStr&limit=$cap"
+
+            val fastClient = httpClient.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "RxDevPebbleCore-Clairvoyance/1.0")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            val places = fastClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    throw HttpStatusException(res.code, "Photon Search HTTP ${res.code}: ${raw.take(160)}")
+                }
+                val trimmed = raw.trimStart()
+                if (!trimmed.startsWith("{")) {
+                    throw IOException("Photon Search non-JSON response: ${trimmed.take(160)}")
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val features = root["features"]?.jsonArray ?: JsonArray(emptyList())
+                features.mapNotNull { featElem ->
+                    val feat = featElem as? JsonObject ?: return@mapNotNull null
+                    val props = feat["properties"] as? JsonObject ?: return@mapNotNull null
+                    val house = props["housenumber"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val street = props["street"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val city = props["city"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val rawName = props["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val name = when {
+                        rawName.isNotEmpty() -> rawName
+                        house.isNotEmpty() && street.isNotEmpty() -> "$house $street"
+                        street.isNotEmpty() -> street
+                        city.isNotEmpty() -> city
+                        else -> return@mapNotNull null
+                    }
+
+                    val coords = (feat["geometry"] as? JsonObject)?.get("coordinates")?.jsonArray
+                        ?: return@mapNotNull null
+                    if (coords.size < 2) return@mapNotNull null
+                    val pLon = coords[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                    val pLat = coords[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+
+                    val osmKey = props["osm_key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val osmVal = props["osm_value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val tagTypes = listOf(osmVal, osmKey).filter { it.isNotBlank() }
+                    val primary = osmVal.ifBlank { osmKey }
+
+                    val dist = ClairvoyanceProtocol.haversineMeters(lat, lon, pLat, pLon)
+                        .roundToInt()
+                        .coerceIn(0, 65535)
+                    val bearing = ClairvoyanceProtocol.initialBearingDeg(lat, lon, pLat, pLon)
+                        .roundToInt()
+                        .mod(360)
+                    val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
+                    val cat = ClairvoyanceProtocol.classifyCategory(primary, tagTypes, iconId)
+                    val osmType = props["osm_type"]?.jsonPrimitive?.contentOrNull ?: "N"
+                    val osmId = props["osm_id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${pLat}_${pLon}"
+
+                    ClairvoyanceProtocol.NearbyPoi(
+                        id = "osm_${osmType}_${osmId}",
+                        name = name,
+                        lat = pLat,
+                        lon = pLon,
+                        iconId = iconId,
+                        bearingDeg = bearing,
+                        distanceMeters = dist,
+                        primaryType = primary,
+                        category = cat,
+                    )
+                }
+            }
+            Result.success(places)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -568,7 +752,9 @@ class GooglePlacesClient(
 
     companion object {
         const val GOOGLE_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
+        const val GOOGLE_TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
         const val PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse"
+        const val PHOTON_SEARCH_URL = "https://photon.komoot.io/api"
         const val OVERPASS_URL = "https://overpass-api.de/api/interpreter"
         val DEFAULT_OVERPASS_ENDPOINTS = listOf(
             "https://overpass.openstreetmap.fr/api/interpreter",

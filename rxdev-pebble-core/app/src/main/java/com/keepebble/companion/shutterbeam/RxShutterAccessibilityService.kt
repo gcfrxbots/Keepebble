@@ -28,6 +28,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.keepebble.companion.clairvoyance.ClairvoyanceNavNotificationService
+import com.keepebble.companion.clairvoyance.MapsNavigationTracker
+import com.keepebble.core.clairvoyance.MapsNavigationParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +53,8 @@ class RxShutterAccessibilityService : AccessibilityService() {
     private var reusableWidth: Int = 0
     private var reusableHeight: Int = 0
     private var calibrationView: View? = null
+    @Volatile
+    private var lastMapsScanAtMs: Long = 0L
 
     @Volatile
     var activeForegroundPackage: String? = null
@@ -63,10 +68,232 @@ class RxShutterAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString()
-            if (!pkg.isNullOrBlank()) {
-                activeForegroundPackage = pkg
+        if (event == null) return
+        val evtType = event.eventType
+        val pkg = event.packageName?.toString()
+        if (evtType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !pkg.isNullOrBlank()) {
+            activeForegroundPackage = pkg
+        }
+
+        val activePkg = pkg ?: runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (activePkg != ClairvoyanceNavNotificationService.MAPS_PACKAGE) {
+            return
+        }
+
+        when (evtType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> handleMapsClickEvent(event)
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastMapsScanAtMs = System.currentTimeMillis()
+                inspectMapsWindowNow()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val now = System.currentTimeMillis()
+                if (now - lastMapsScanAtMs >= MAPS_SCAN_INTERVAL_MS) {
+                    lastMapsScanAtMs = now
+                    inspectMapsWindowNow()
+                }
+            }
+        }
+    }
+
+    fun inspectMapsWindowNow() {
+        runCatching {
+            val root = rootInActiveWindow ?: return
+            if (root.packageName?.toString() != ClairvoyanceNavNotificationService.MAPS_PACKAGE) return
+            inspectMapsRoot(root)
+        }.onFailure { err ->
+            Log.d(TAG, "Maps UI inspection skipped", err)
+        }
+    }
+
+    private fun handleMapsClickEvent(event: AccessibilityEvent) {
+        runCatching {
+            val labels = ArrayList<String>(6)
+            event.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it) }
+            event.text.forEach { cs ->
+                cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it) }
+            }
+            var cur: AccessibilityNodeInfo? = event.source
+            var depth = 0
+            while (cur != null && depth < 3) {
+                cur.viewIdResourceName?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it) }
+                cur.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it) }
+                cur.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it) }
+                cur = cur.parent
+                depth++
+            }
+            val combined = labels.joinToString(" | ").lowercase()
+            when {
+                combined.contains("close navigation") ||
+                    combined.contains("exit navigation") ||
+                    combined.contains("close_navigation") ||
+                    combined.contains("exit_navigation") -> {
+                    MapsNavigationTracker.onMapsUiExitedNav()
+                }
+                labels.any { raw ->
+                    val l = raw.lowercase()
+                    l == "start" ||
+                        l == "start navigation" ||
+                        l.contains("start_navigation") ||
+                        l.contains("directions_start")
+                } -> {
+                    MapsNavigationTracker.onMapsStartClicked()
+                }
+            }
+        }
+    }
+
+    private fun inspectMapsRoot(root: AccessibilityNodeInfo) {
+        var hasActiveNavUi = false
+        var hasRecenter = false
+        var hasEtaText = false
+        var hasStartOrDirectionsBtn = false
+        var isExploreHomeIndicator = false
+
+        var directionsDest: String? = null
+        var explicitNavDest: String? = null
+        var placeTitle: String? = null
+        var placeAddress: String? = null
+
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.addLast(root to 0)
+        var visited = 0
+
+        while (queue.isNotEmpty() && visited < MAPS_MAX_NODES) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val textLower = text.lowercase()
+            val descLower = desc.lowercase()
+
+            if (viewId.contains("close_navigation") ||
+                viewId.contains("exit_navigation") ||
+                viewId.contains("navigation_exit") ||
+                viewId.contains("nav_exit") ||
+                viewId.contains("navigation_eta") ||
+                viewId.contains("eta_container") ||
+                viewId.contains("turn_card") ||
+                viewId.contains("navigation_maneuver") ||
+                textLower == "close navigation" ||
+                textLower == "exit navigation" ||
+                descLower == "close navigation" ||
+                descLower == "exit navigation"
+            ) {
+                hasActiveNavUi = true
+            }
+
+            if (textLower == "re-center" || textLower == "recenter" ||
+                descLower == "re-center" || descLower == "recenter"
+            ) {
+                hasRecenter = true
+            }
+            if (ETA_TEXT_REGEX.containsMatchIn(text) || ETA_TEXT_REGEX.containsMatchIn(desc)) {
+                hasEtaText = true
+            }
+
+            if (textLower == "start" ||
+                textLower == "start navigation" ||
+                textLower == "directions" ||
+                descLower == "start" ||
+                descLower == "start navigation" ||
+                descLower.startsWith("start navigation") ||
+                descLower == "directions"
+            ) {
+                hasStartOrDirectionsBtn = true
+            }
+
+            if (textLower == "search here" ||
+                descLower == "search here" ||
+                (viewId.contains("explore") && (textLower == "explore" || descLower == "explore"))
+            ) {
+                isExploreHomeIndicator = true
+            }
+
+            val isOriginField = viewId.contains("startpoint") || viewId.contains("origin")
+            if (!isOriginField) {
+                if (viewId.contains("directions_endpoint") || viewId.contains("destination")) {
+                    val cleaned = MapsNavigationParser.cleanUiDestinationText(desc.ifEmpty { text })
+                    if (cleaned != null) {
+                        if (directionsDest == null) directionsDest = cleaned
+                        if (explicitNavDest == null) explicitNavDest = cleaned
+                    }
+                }
+                if (viewId.contains("trip_title") || viewId.contains("arrival_title")) {
+                    val cleaned = MapsNavigationParser.cleanUiDestinationText(text.ifEmpty { desc })
+                    if (cleaned != null && explicitNavDest == null) {
+                        explicitNavDest = cleaned
+                    }
+                }
+                if (descLower.startsWith("destination ") ||
+                    descLower.startsWith("destination:") ||
+                    descLower.startsWith("navigating to ") ||
+                    descLower.startsWith("arriving at ")
+                ) {
+                    val cleaned = MapsNavigationParser.cleanUiDestinationText(desc)
+                    if (cleaned != null) {
+                        if (directionsDest == null) directionsDest = cleaned
+                        if (explicitNavDest == null) explicitNavDest = cleaned
+                    }
+                }
+            }
+
+            if (viewId.contains("place_title") ||
+                viewId.contains("search_omnibox_text_box") ||
+                (viewId.contains("title") && !viewId.contains("tab") && !viewId.contains("toolbar"))
+            ) {
+                val cleaned = MapsNavigationParser.cleanUiDestinationText(text.ifEmpty { desc })
+                if (cleaned != null && placeTitle == null) {
+                    placeTitle = cleaned
+                }
+            }
+
+            val rawAddr = text.ifEmpty { desc }
+            if (placeAddress == null && rawAddr.length in 5..90) {
+                if (viewId.contains("address") || STREET_ADDRESS_REGEX.matches(rawAddr)) {
+                    val cleanedAddr = MapsNavigationParser.cleanUiDestinationText(rawAddr)
+                    if (cleanedAddr != null) {
+                        placeAddress = cleanedAddr
+                    }
+                }
+            }
+
+            if (depth < MAPS_MAX_DEPTH) {
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.addLast(it to (depth + 1)) }
+                }
+            }
+        }
+
+        if (hasRecenter && hasEtaText) {
+            hasActiveNavUi = true
+        }
+
+        when {
+            hasActiveNavUi -> {
+                MapsNavigationTracker.onMapsUiActiveNav(
+                    explicitDestName = explicitNavDest,
+                    explicitDestAddress = placeAddress,
+                )
+            }
+            !directionsDest.isNullOrBlank() -> {
+                MapsNavigationTracker.onMapsUiDraft(
+                    name = directionsDest,
+                    address = placeAddress,
+                    source = "ui_directions",
+                )
+            }
+            hasStartOrDirectionsBtn && !placeTitle.isNullOrBlank() -> {
+                MapsNavigationTracker.onMapsUiDraft(
+                    name = placeTitle,
+                    address = placeAddress,
+                    source = "ui_place",
+                )
+            }
+            !hasStartOrDirectionsBtn && isExploreHomeIndicator -> {
+                MapsNavigationTracker.onMapsUiExitedNav()
             }
         }
     }
@@ -411,6 +638,11 @@ class RxShutterAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "RxShutterA11y"
+        private const val MAPS_SCAN_INTERVAL_MS = 350L
+        private const val MAPS_MAX_NODES = 180
+        private const val MAPS_MAX_DEPTH = 14
+        private val ETA_TEXT_REGEX = Regex("""\b\d+\s*(min|mins|hr|hrs|h)\b""", RegexOption.IGNORE_CASE)
+        private val STREET_ADDRESS_REGEX = Regex("""^\d{1,6}\s+[A-Za-z].+""")
         private val SMOOTH_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
 
         private val COMMON_CAMERA_PACKAGES = setOf(

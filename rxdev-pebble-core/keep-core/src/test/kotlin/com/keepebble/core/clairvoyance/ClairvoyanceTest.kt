@@ -685,4 +685,165 @@ class ClairvoyanceTest {
         assertTrue(picked.any { it.isParking && it.id == ClairvoyanceProtocol.PARKING_POI_ID })
         assertTrue(picked.none { it.id == "food_2" })
     }
+
+    @Test
+    fun `MapsNavigationParser extracts destination hints, distances, and filters maneuvers`() {
+        // 1) Subtext middots with destination name + ETA + distance
+        val subtextParsed = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("Turn right onto Oak St", "14 min · 5.2 mi · 1:05 PM · Target"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertTrue(subtextParsed.isNavigation)
+        assertEquals("Target", subtextParsed.destinationHint)
+        assertEquals(DestinationHintConfidence.HIGH, subtextParsed.confidence)
+        assertEquals(8369, subtextParsed.remainingDistanceMeters)
+
+        // 2) ETA-only notification still flags nav and extracts remainingDistanceMeters (ignores next-step ft)
+        val etaOnly = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("400 ft · Turn right on Pine Ave", "12 min · 3.0 mi"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertTrue(etaOnly.isNavigation)
+        assertEquals(null, etaOnly.destinationHint)
+        assertEquals(DestinationHintConfidence.NONE, etaOnly.confidence)
+        assertEquals(4828, etaOnly.remainingDistanceMeters)
+
+        // 3) Explicit prefixes & medium-confidence "toward"
+        val toPrefix = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("To Whole Foods Market · 8 min · 2.0 mi"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals("Whole Foods Market", toPrefix.destinationHint)
+        assertEquals(DestinationHintConfidence.HIGH, toPrefix.confidence)
+
+        val arriving = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("Arriving at Trader Joe's", "1 min · 0.1 mi"),
+            hasExitAction = true,
+            isNavigationCategory = false,
+        )
+        assertEquals("Trader Joe's", arriving.destinationHint)
+        assertEquals(DestinationHintConfidence.HIGH, arriving.confidence)
+
+        val toward = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("Head north toward Market Street", "10 min · 2.5 mi"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals("Market Street", toward.destinationHint)
+        assertEquals(DestinationHintConfidence.MEDIUM, toward.confidence)
+
+        // 4) Pure maneuvers don't masquerade as destination names
+        val maneuverOnly = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("Turn left onto Elm Rd", "10 min · 2.5 mi"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals(null, maneuverOnly.destinationHint)
+
+        // 5) Non-navigation Maps ongoing notifications rejected
+        val locShare = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("Location sharing is active"),
+            hasExitAction = false,
+            isNavigationCategory = false,
+        )
+        assertEquals(false, locShare.isNavigation)
+    }
+
+    @Test
+    fun `MapsNavigationParser cleans UI text and disambiguates chain stores by distance`() {
+        assertEquals(null, MapsNavigationParser.cleanUiDestinationText("Your location"))
+        assertEquals(null, MapsNavigationParser.cleanUiDestinationText("Start navigation"))
+        assertEquals(null, MapsNavigationParser.cleanUiDestinationText("14 min · 5.2 mi"))
+        assertEquals("Costco Wholesale", MapsNavigationParser.cleanUiDestinationText("Destination: Costco Wholesale · 18 min · 6.4 mi"))
+
+        val nearStore = ClairvoyanceProtocol.NearbyPoi(
+            id = "target_near",
+            name = "Target",
+            lat = 40.005,
+            lon = -75.0,
+            iconId = 19,
+            bearingDeg = 0,
+            distanceMeters = 640, // 0.4 mi
+        )
+        val routeMatchStore = ClairvoyanceProtocol.NearbyPoi(
+            id = "target_far",
+            name = "Target",
+            lat = 40.06,
+            lon = -75.0,
+            iconId = 19,
+            bearingDeg = 90,
+            distanceMeters = 6759, // ~4.2 mi (matches ~7.7 km driving route)
+        )
+        val picked = MapsNavigationParser.pickBestDestinationCandidate(
+            candidates = listOf(nearStore, routeMatchStore),
+            query = "Target",
+            expectedRouteDistanceMeters = 7700,
+        )
+        assertEquals("target_far", picked?.id)
+    }
+
+    @Test
+    fun `GooglePlacesClient searchTextGoogleMaps and searchTextPhotonOsm resolve places`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val googleTextJson = """
+                {
+                  "places": [
+                    {
+                      "id": "g_text_1",
+                      "displayName": {"text": "Starbucks", "languageCode": "en"},
+                      "location": {"latitude": 40.01, "longitude": -75.0},
+                      "primaryType": "cafe",
+                      "types": ["cafe", "coffee_shop"]
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val photonSearchJson = """
+                {
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {"type": "Point", "coordinates": [-75.01, 40.02]},
+                      "properties": {
+                        "osm_type": "W",
+                        "osm_id": 7788,
+                        "name": "Target",
+                        "osm_key": "shop",
+                        "osm_value": "department_store"
+                      }
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody(googleTextJson))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(photonSearchJson))
+
+            val client = GooglePlacesClient(
+                googleTextSearchEndpoint = server.url("/v1/places:searchText").toString(),
+                photonSearchEndpoint = server.url("/api").toString(),
+            )
+
+            val gRes = client.searchTextGoogleMaps("key_abc", "Starbucks", 40.0, -75.0)
+            assertTrue(gRes.isSuccess)
+            val gPoi = gRes.getOrThrow().single()
+            assertEquals("Starbucks", gPoi.name)
+            assertEquals(6, gPoi.iconId)
+            val gReq = server.takeRequest()
+            assertTrue(gReq.body.readUtf8().contains("Starbucks"))
+
+            val pRes = client.searchTextPhotonOsm("Target", 40.0, -75.0)
+            assertTrue(pRes.isSuccess)
+            val pPoi = pRes.getOrThrow().single()
+            assertEquals("Target", pPoi.name)
+            assertEquals("osm_W_7788", pPoi.id)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

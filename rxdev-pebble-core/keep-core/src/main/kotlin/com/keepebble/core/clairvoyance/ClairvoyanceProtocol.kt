@@ -58,8 +58,11 @@ object ClairvoyanceProtocol {
     const val STATUS_ERROR: UByte = 4u
 
     const val ICON_QUEST_MARKER = 0
+    const val ICON_PARKING_CAR = 1
     const val ICON_DEFAULT_LANDMARK = 63
     const val POI_FLAG_DESTINATION = 0x80
+    const val POI_FLAG_PARKING = 0x40
+    const val PARKING_POI_ID = "saved_parking_location"
 
     const val MAX_POIS_PROTOCOL = 36
     const val MAX_POI_NAME_BYTES = 36
@@ -119,6 +122,7 @@ object ClairvoyanceProtocol {
         val category: PoiCategory = PoiCategory.CIVIC_OTHER,
         val priorityRank: Int = 6,
         val isDestination: Boolean = false,
+        val isParking: Boolean = false,
     )
 
     private const val EARTH_RADIUS_METERS = 6_371_000.0
@@ -247,30 +251,79 @@ object ClairvoyanceProtocol {
         rangeMeters: Int,
         priorityOrder: List<PoiCategory> = PoiCategory.DEFAULT_ORDER,
         destination: NearbyPoi? = null,
+        parking: NearbyPoi? = null,
     ): List<NearbyPoi> {
         val cap = maxPois.coerceIn(0, MAX_POIS_PROTOCOL)
         if (cap == 0) return emptyList()
 
         val safeRange = rangeMeters.coerceAtLeast(100)
-        val destEntry = destination?.copy(
-            name = "Destination",
-            iconId = ICON_QUEST_MARKER,
-            priorityRank = 0,
-            isDestination = true,
-        )
+        val sameDestAndParking = destination != null && parking != null && (
+            destination.isParking ||
+                destination.id == PARKING_POI_ID ||
+                haversineMeters(destination.lat, destination.lon, parking.lat, parking.lon) <= 20.0
+            )
 
-        val remainingCap = if (destEntry != null) cap - 1 else cap
+        val destEntry = destination?.let { d ->
+            val resolvedIsParking = sameDestAndParking || d.isParking
+            val resolvedIcon = when {
+                resolvedIsParking -> ICON_PARKING_CAR
+                d.iconId in 2..63 -> d.iconId
+                else -> ICON_QUEST_MARKER
+            }
+            val resolvedName = if (resolvedIsParking) {
+                "Parked Car"
+            } else {
+                d.name.trim().ifEmpty { "Destination" }
+            }
+            d.copy(
+                name = resolvedName,
+                iconId = resolvedIcon,
+                priorityRank = 0,
+                isDestination = true,
+                isParking = resolvedIsParking,
+            )
+        }
+
+        val parkingEntry = if (parking != null && !sameDestAndParking) {
+            parking.copy(
+                id = PARKING_POI_ID,
+                name = parking.name.trim().ifEmpty { "Parked Car" },
+                iconId = ICON_PARKING_CAR,
+                priorityRank = 0,
+                isDestination = false,
+                isParking = true,
+            )
+        } else {
+            null
+        }
+
+        val specialEntries = listOfNotNull(destEntry, parkingEntry).take(cap)
+        val remainingCap = cap - specialEntries.size
         if (remainingCap <= 0 || candidates.isEmpty()) {
-            return listOfNotNull(destEntry)
+            return specialEntries
         }
 
         val rankLookup = priorityOrder.withIndex().associate { it.value to it.index }
         val normalized = candidates
             .asSequence()
-            .filter { !it.isDestination }
+            .filter { !it.isDestination && !it.isParking }
+            .filter { cand ->
+                if (destEntry == null) return@filter true
+                if (cand.id.isNotBlank() && cand.id == destEntry.id) return@filter false
+                if (destEntry.lat != 0.0 || destEntry.lon != 0.0) {
+                    if (haversineMeters(cand.lat, cand.lon, destEntry.lat, destEntry.lon) <= 20.0) {
+                        return@filter false
+                    }
+                }
+                true
+            }
             .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
             .map { poi ->
-                val safeIcon = if (poi.iconId == ICON_QUEST_MARKER) ICON_DEFAULT_LANDMARK else poi.iconId.coerceIn(1, 63)
+                val safeIcon = if (poi.iconId == ICON_QUEST_MARKER || poi.iconId == ICON_PARKING_CAR) {
+                    ICON_DEFAULT_LANDMARK
+                } else {
+                    poi.iconId.coerceIn(2, 63)
+                }
                 val cat = if (poi.primaryType.isNotBlank()) classifyCategory(poi.primaryType, emptyList(), safeIcon) else poi.category
                 val rank = (rankLookup[cat] ?: 6).coerceIn(0, 6)
                 poi.copy(
@@ -278,6 +331,7 @@ object ClairvoyanceProtocol {
                     category = cat,
                     priorityRank = rank,
                     isDestination = false,
+                    isParking = false,
                 )
             }
             .toList()
@@ -339,7 +393,7 @@ object ClairvoyanceProtocol {
             }
         }
 
-        return if (destEntry != null) listOf(destEntry) + picked else picked
+        return specialEntries + picked
     }
 
     fun selectRandomPois(
@@ -367,7 +421,7 @@ object ClairvoyanceProtocol {
     /**
      * Packs up to 36 POIs cleanly into a compact binary AppMessage byte array:
      * `[count:uint8]`, then `[bearing:uint16LE, distM:uint16LE, iconId:uint8, meta:uint8, nameLen:uint8, utf8...]`.
-     * `meta`: bit 7 = destination flag (`0x80`), lower 4 bits = priorityRank (`0..6`).
+     * `meta`: bit 7 = destination flag (`0x80`), bit 6 = parking flag (`0x40`), lower 4 bits = priorityRank (`0..6`).
      */
     fun packPoiBatch(pois: List<NearbyPoi>, maxBytes: Int = MAX_BATCH_BYTES): ByteArray {
         val capped = pois.take(MAX_POIS_PROTOCOL)
@@ -375,25 +429,27 @@ object ClairvoyanceProtocol {
         var usedBytes = 1
 
         for (poi in capped) {
-            val cleanName = if (poi.isDestination) {
-                "Destination"
-            } else {
-                truncateUtf8(poi.name.trim().ifEmpty { "Unknown" }, MAX_POI_NAME_BYTES)
+            val defaultLabel = when {
+                poi.isParking -> "Parked Car"
+                poi.isDestination -> "Destination"
+                else -> "Unknown"
             }
+            val cleanName = truncateUtf8(poi.name.trim().ifEmpty { defaultLabel }, MAX_POI_NAME_BYTES)
             val nameBytes = cleanName.toByteArray(Charsets.UTF_8)
             val recordLen = 7 + nameBytes.size
             if (usedBytes + recordLen > maxBytes) break
 
             val bearing = poi.bearingDeg.mod(360)
             val dist = poi.distanceMeters.coerceIn(0, 65535)
-            val iconId = if (poi.isDestination) {
-                ICON_QUEST_MARKER
-            } else if (poi.iconId == ICON_QUEST_MARKER) {
-                ICON_DEFAULT_LANDMARK
-            } else {
-                poi.iconId.coerceIn(1, 63)
+            val iconId = when {
+                poi.isParking -> ICON_PARKING_CAR
+                poi.isDestination -> if (poi.iconId == ICON_PARKING_CAR || poi.iconId !in 0..63) ICON_QUEST_MARKER else poi.iconId
+                poi.iconId == ICON_QUEST_MARKER || poi.iconId == ICON_PARKING_CAR -> ICON_DEFAULT_LANDMARK
+                else -> poi.iconId.coerceIn(2, 63)
             }
-            val meta = (poi.priorityRank.coerceIn(0, 15)) or (if (poi.isDestination) POI_FLAG_DESTINATION else 0)
+            val meta = (poi.priorityRank.coerceIn(0, 15)) or
+                (if (poi.isDestination) POI_FLAG_DESTINATION else 0) or
+                (if (poi.isParking) POI_FLAG_PARKING else 0)
 
             val rec = ByteArray(recordLen)
             rec[0] = (bearing and 0xFF).toByte()
@@ -433,18 +489,26 @@ object ClairvoyanceProtocol {
             val name = String(bytes, pos, nameLen, Charsets.UTF_8)
             pos += nameLen
             val isDest = (meta and POI_FLAG_DESTINATION) != 0
+            val isPark = (meta and POI_FLAG_PARKING) != 0
             val rank = meta and 0x0F
+            val resolvedIcon = when {
+                isPark -> ICON_PARKING_CAR
+                isDest -> if (iconId == ICON_PARKING_CAR || iconId >= 64) ICON_QUEST_MARKER else iconId
+                iconId == ICON_QUEST_MARKER || iconId == ICON_PARKING_CAR || iconId >= 64 -> ICON_DEFAULT_LANDMARK
+                else -> iconId
+            }
             out.add(
                 NearbyPoi(
                     id = "unpacked_$i",
                     name = name,
                     lat = 0.0,
                     lon = 0.0,
-                    iconId = if (isDest) ICON_QUEST_MARKER else if (iconId == 0) ICON_DEFAULT_LANDMARK else iconId,
+                    iconId = resolvedIcon,
                     bearingDeg = bearing,
                     distanceMeters = dist,
                     priorityRank = rank,
                     isDestination = isDest,
+                    isParking = isPark,
                 ),
             )
         }
@@ -545,8 +609,7 @@ object ClairvoyanceProtocol {
     }
 
     private val EXACT_TYPE_TO_ICON: Map<String, Int> = mapOf(
-        // Row 0
-        "car" to 1,
+        // Row 0 (Icon 0 = Quest Marker, Icon 1 = Reserved strictly for Bluetooth Parking Car)
         "restaurant" to 2,
         "american_restaurant" to 2,
         "italian_restaurant" to 2,

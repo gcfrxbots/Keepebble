@@ -37,8 +37,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -111,6 +113,7 @@ import com.keepebble.companion.core.ClairvoyanceModule
 import com.keepebble.companion.core.ClairvoyanceUiState
 import com.keepebble.companion.core.KeepebbleModule
 import com.keepebble.companion.core.ModuleStatus
+import com.keepebble.companion.core.PairedBluetoothDevice
 import com.keepebble.companion.core.PebbleCoreRouter
 import com.keepebble.companion.core.PebbleModuleSummary
 import com.keepebble.companion.core.ShutterbeamModule
@@ -257,6 +260,18 @@ private fun RxDevPebbleCoreApp(
 
     val locationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        clairvoyanceModule.refreshStateFromPrefs()
+    }
+
+    val bluetoothPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        clairvoyanceModule.refreshStateFromPrefs()
+    }
+
+    val bgLocationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
     ) {
         clairvoyanceModule.refreshStateFromPrefs()
     }
@@ -631,6 +646,32 @@ private fun RxDevPebbleCoreApp(
                 },
                 onResetPriorities = {
                     clairvoyanceModule.resetPriorityOrder()
+                },
+                onRequestBluetoothPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        bluetoothPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    } else {
+                        clairvoyanceModule.refreshStateFromPrefs()
+                    }
+                },
+                onRequestBgLocationPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        bgLocationPermLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    } else {
+                        clairvoyanceModule.refreshStateFromPrefs()
+                    }
+                },
+                onRefreshBluetoothDevices = {
+                    clairvoyanceModule.refreshPairedDevices()
+                },
+                onSelectParkingBluetooth = { dev ->
+                    clairvoyanceModule.selectParkingBluetoothDevice(dev)
+                },
+                onSaveParkingNow = {
+                    clairvoyanceModule.saveCurrentLocationAsParking()
+                },
+                onClearSavedParking = {
+                    clairvoyanceModule.clearSavedParking()
                 },
             )
         }
@@ -2769,10 +2810,17 @@ private fun ClairvoyanceScreen(
     onClearDestination: () -> Unit,
     onMovePriority: (Int, Int) -> Unit,
     onResetPriorities: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onRequestBgLocationPermission: () -> Unit,
+    onRefreshBluetoothDevices: () -> Unit,
+    onSelectParkingBluetooth: (PairedBluetoothDevice?) -> Unit,
+    onSaveParkingNow: () -> Unit,
+    onClearSavedParking: () -> Unit,
 ) {
     val settings = state.settings
     var apiKeyInput by remember { mutableStateOf("") }
     var maxPoisSlider by remember(settings.maxPois) { mutableStateOf(settings.maxPois.toFloat()) }
+    var btPickerExpanded by remember { mutableStateOf(false) }
 
     val headingModes = remember {
         listOf(
@@ -3097,6 +3145,218 @@ private fun ClairvoyanceScreen(
                                     border = BorderStroke(1.dp, RxBorder),
                                 ) {
                                     Text("Clear Destination")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                val hasParked = settings.hasSavedParking
+                val monitoringBt = !settings.parkingBtAddress.isNullOrBlank()
+                val parkingPillLabel = when {
+                    hasParked -> "Parked"
+                    monitoringBt -> "Monitoring"
+                    else -> "Off"
+                }
+                RxCard(borderColor = if (hasParked) RxRed else RxBorder) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = RxRedBright)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Bluetooth Parking Saver", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                            }
+                            StatusPill(
+                                label = parkingPillLabel,
+                                textColor = when {
+                                    hasParked -> RxRedBright
+                                    monitoringBt -> RxActiveGreen
+                                    else -> RxTextSecondary
+                                },
+                                containerColor = when {
+                                    hasParked -> RxRedContainer
+                                    monitoringBt -> RxActiveGreenBg
+                                    else -> RxCharcoalElevated
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Select your car's Bluetooth device. Disconnecting saves your parking spot on the compass with the Car icon; reconnecting for 2+ minutes clears it automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+
+                        if (!state.hasBluetoothPermission) {
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = onRequestBluetoothPermission,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Grant Nearby Bluetooth Permission")
+                            }
+                        } else if (state.hasLocationPermission && !state.hasBackgroundLocationPermission) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onRequestBgLocationPermission,
+                                border = BorderStroke(1.dp, RxAmber),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Allow Background Location (Recommended)", color = RxAmber)
+                            }
+                        }
+
+                        if (state.hasBluetoothPermission) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RxCharcoalElevated)
+                                    .clickable {
+                                        onRefreshBluetoothDevices()
+                                        btPickerExpanded = !btPickerExpanded
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Default.Bluetooth, contentDescription = null, tint = RxRedBright)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = settings.parkingBtName ?: "Select Car Bluetooth Device",
+                                            fontWeight = FontWeight.Medium,
+                                            color = RxTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = settings.parkingBtAddress ?: "Tap to choose from paired devices",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = RxTextSecondary,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (btPickerExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = RxTextSecondary,
+                                )
+                            }
+
+                            if (btPickerExpanded) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Paired Bluetooth Devices",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RxTextSecondary,
+                                    )
+                                    TextButton(onClick = onRefreshBluetoothDevices) {
+                                        Text("Refresh", color = RxRedBright)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectParkingBluetooth(null)
+                                            btPickerExpanded = false
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("None (Disabled)", color = RxTextSecondary)
+                                    if (settings.parkingBtAddress == null) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = RxActiveGreen)
+                                    }
+                                }
+
+                                if (state.pairedBluetoothDevices.isEmpty()) {
+                                    Text(
+                                        "No paired Bluetooth devices found. Pair your car stereo in Android Bluetooth settings first.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RxTextSecondary,
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                    )
+                                } else {
+                                    state.pairedBluetoothDevices.forEach { dev ->
+                                        val isSelected = dev.address.equals(settings.parkingBtAddress, ignoreCase = true)
+                                        HorizontalDivider(color = RxBorder)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onSelectParkingBluetooth(dev)
+                                                    btPickerExpanded = false
+                                                }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(dev.name, color = RxTextPrimary, fontWeight = FontWeight.Medium)
+                                                Text(dev.address, style = MaterialTheme.typography.labelSmall, color = RxTextSecondary)
+                                            }
+                                            if (isSelected) {
+                                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = RxActiveGreen)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (hasParked) {
+                            Spacer(Modifier.height(10.dp))
+                            val savedTime = if (settings.savedParkingAtMs > 0L) {
+                                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(settings.savedParkingAtMs))
+                            } else {
+                                "Saved"
+                            }
+                            Text(
+                                text = "Saved at $savedTime (${
+                                    String.format(Locale.US, "%.5f, %.5f", settings.savedParkingLat, settings.savedParkingLon)
+                                })",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxRedBright,
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onSaveParkingNow,
+                                enabled = state.hasLocationPermission,
+                                border = BorderStroke(1.dp, RxBorder),
+                            ) {
+                                Text("Save Here Now")
+                            }
+                            if (hasParked) {
+                                OutlinedButton(
+                                    onClick = onClearSavedParking,
+                                    border = BorderStroke(1.dp, RxRed),
+                                ) {
+                                    Text("Clear Parking", color = RxRedBright)
                                 }
                             }
                         }

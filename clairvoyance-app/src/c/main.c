@@ -67,8 +67,8 @@ static void compass_heading_cb(CompassHeadingData heading) {
     if (diff > 1800) diff -= 3600;
     if (diff < -1800) diff += 3600;
     int32_t abs_diff = (diff < 0) ? -diff : diff;
-    // Heavy filter (1/6) for < 4 deg tremors, fast response (1/2) on intentional turns
-    int32_t step = (abs_diff >= 120) ? (diff / 2) : ((abs_diff >= 40) ? (diff / 3) : (diff / 6));
+    // Deeper tremor filter (1/8) for < 5 deg shakes, responsive (1/3) on deliberate turns
+    int32_t step = (abs_diff >= 180) ? (diff / 3) : ((abs_diff >= 50) ? (diff / 4) : (diff / 8));
     if (step == 0 && diff != 0) step = (diff > 0) ? 1 : -1;
     s_raw_filt_tenth = (s_raw_filt_tenth + step) % 3600;
     if (s_raw_filt_tenth < 0) s_raw_filt_tenth += 3600;
@@ -126,9 +126,12 @@ static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
   uint16_t up_ms = 0;
   time_ms(&up_sec, &up_ms);
   int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
-  if (elapsed_ms < 500) {
-    vibes_short_pulse();
-    comm_send_refresh();
+  if (elapsed_ms < 450) {
+    trigger_soft_tick_vibe();
+    compass_ui_toggle_pause();
+    if (poi_store_get()->poi_count == 0) {
+      comm_send_refresh();
+    }
   }
 }
 

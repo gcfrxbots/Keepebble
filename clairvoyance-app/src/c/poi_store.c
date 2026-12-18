@@ -36,13 +36,21 @@ void poi_store_unpack_batch(const uint8_t *data, uint16_t len) {
 
     ClairvoyancePoi *poi = &s_state.pois[parsed];
     bool is_dest = (meta & POI_FLAG_DESTINATION) != 0;
+    bool is_park = (meta & POI_FLAG_PARKING) != 0;
     poi->bearing_deg = bearing % 360;
     poi->dist_m = dist;
     poi->is_destination = is_dest;
+    poi->is_parking = is_park;
     poi->priority_rank = meta & 0x0F;
-    poi->icon_id = is_dest
-        ? ICON_QUEST_MARKER
-        : ((icon_id == ICON_QUEST_MARKER || icon_id >= 64) ? ICON_DEFAULT_LANDMARK : icon_id);
+    if (is_park) {
+      poi->icon_id = ICON_PARKING_CAR;
+    } else if (is_dest) {
+      poi->icon_id = (icon_id == ICON_PARKING_CAR || icon_id >= 64) ? ICON_QUEST_MARKER : icon_id;
+    } else {
+      poi->icon_id = (icon_id == ICON_QUEST_MARKER || icon_id == ICON_PARKING_CAR || icon_id >= 64)
+          ? ICON_DEFAULT_LANDMARK
+          : icon_id;
+    }
 
     uint8_t copy_len = (name_len <= MAX_POI_NAME_BYTES) ? name_len : MAX_POI_NAME_BYTES;
     if (copy_len > 0) {

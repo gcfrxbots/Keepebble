@@ -10,7 +10,15 @@ data class ClairvoyanceSettings(
     val maxPois: Int = 24,
     val useOsmFallback: Boolean = true,
     val priorityOrderIds: List<String> = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER.map { it.id },
+    val parkingBtAddress: String? = null,
+    val parkingBtName: String? = null,
+    val savedParkingLat: Double? = null,
+    val savedParkingLon: Double? = null,
+    val savedParkingAtMs: Long = 0L,
+    val parkingBtConnectedSinceMs: Long = 0L,
 ) {
+    val hasSavedParking: Boolean
+        get() = savedParkingLat != null && savedParkingLon != null
     fun resolvedPriorityOrder(): List<ClairvoyanceProtocol.PoiCategory> =
         normalizePriorityIds(priorityOrderIds).mapNotNull { ClairvoyanceProtocol.PoiCategory.fromId(it) }
 
@@ -44,6 +52,17 @@ class ClairvoyancePreferences(context: Context) {
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?: ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER.map { it.id }
+        val hasParking = prefs.getBoolean(KEY_HAS_PARKING, false)
+        val savedLat = if (hasParking && prefs.contains(KEY_PARKING_LAT_BITS)) {
+            java.lang.Double.longBitsToDouble(prefs.getLong(KEY_PARKING_LAT_BITS, 0L))
+        } else {
+            null
+        }
+        val savedLon = if (hasParking && prefs.contains(KEY_PARKING_LON_BITS)) {
+            java.lang.Double.longBitsToDouble(prefs.getLong(KEY_PARKING_LON_BITS, 0L))
+        } else {
+            null
+        }
         return ClairvoyanceSettings(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
             headingMode = prefs.getInt(KEY_HEADING_MODE, ClairvoyanceProtocol.HEADING_WATCH.toInt())
@@ -51,6 +70,12 @@ class ClairvoyancePreferences(context: Context) {
             maxPois = prefs.getInt(KEY_MAX_POIS, 24).coerceIn(6, 36),
             useOsmFallback = prefs.getBoolean(KEY_USE_OSM_FALLBACK, true),
             priorityOrderIds = ClairvoyanceSettings.normalizePriorityIds(rawOrder),
+            parkingBtAddress = prefs.getString(KEY_PARKING_BT_ADDR, null)?.takeIf { it.isNotBlank() },
+            parkingBtName = prefs.getString(KEY_PARKING_BT_NAME, null)?.takeIf { it.isNotBlank() },
+            savedParkingLat = savedLat,
+            savedParkingLon = savedLon,
+            savedParkingAtMs = prefs.getLong(KEY_PARKING_SAVED_AT, 0L),
+            parkingBtConnectedSinceMs = prefs.getLong(KEY_PARKING_BT_CONNECTED_AT, 0L),
         )
     }
 
@@ -61,14 +86,31 @@ class ClairvoyancePreferences(context: Context) {
             headingMode = rawNext.headingMode.coerceIn(0, 2),
             maxPois = rawNext.maxPois.coerceIn(6, 36),
             priorityOrderIds = normalizedOrder,
+            parkingBtAddress = rawNext.parkingBtAddress?.trim()?.takeIf { it.isNotEmpty() },
+            parkingBtName = rawNext.parkingBtName?.trim()?.takeIf { it.isNotEmpty() },
         )
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putInt(KEY_HEADING_MODE, next.headingMode)
             .putInt(KEY_MAX_POIS, next.maxPois)
             .putBoolean(KEY_USE_OSM_FALLBACK, next.useOsmFallback)
             .putString(KEY_PRIORITY_ORDER, normalizedOrder.joinToString(","))
-            .apply()
+            .putString(KEY_PARKING_BT_ADDR, next.parkingBtAddress)
+            .putString(KEY_PARKING_BT_NAME, next.parkingBtName)
+            .putLong(KEY_PARKING_BT_CONNECTED_AT, next.parkingBtConnectedSinceMs)
+
+        if (next.savedParkingLat != null && next.savedParkingLon != null) {
+            editor.putBoolean(KEY_HAS_PARKING, true)
+                .putLong(KEY_PARKING_LAT_BITS, java.lang.Double.doubleToRawLongBits(next.savedParkingLat))
+                .putLong(KEY_PARKING_LON_BITS, java.lang.Double.doubleToRawLongBits(next.savedParkingLon))
+                .putLong(KEY_PARKING_SAVED_AT, next.savedParkingAtMs)
+        } else {
+            editor.putBoolean(KEY_HAS_PARKING, false)
+                .remove(KEY_PARKING_LAT_BITS)
+                .remove(KEY_PARKING_LON_BITS)
+                .putLong(KEY_PARKING_SAVED_AT, 0L)
+        }
+        editor.apply()
         return next
     }
 
@@ -79,5 +121,12 @@ class ClairvoyancePreferences(context: Context) {
         private const val KEY_MAX_POIS = "max_pois"
         private const val KEY_USE_OSM_FALLBACK = "use_osm_fallback"
         private const val KEY_PRIORITY_ORDER = "priority_order"
+        private const val KEY_PARKING_BT_ADDR = "parking_bt_addr"
+        private const val KEY_PARKING_BT_NAME = "parking_bt_name"
+        private const val KEY_HAS_PARKING = "has_saved_parking"
+        private const val KEY_PARKING_LAT_BITS = "saved_parking_lat_bits"
+        private const val KEY_PARKING_LON_BITS = "saved_parking_lon_bits"
+        private const val KEY_PARKING_SAVED_AT = "saved_parking_at_ms"
+        private const val KEY_PARKING_BT_CONNECTED_AT = "parking_bt_connected_since_ms"
     }
 }

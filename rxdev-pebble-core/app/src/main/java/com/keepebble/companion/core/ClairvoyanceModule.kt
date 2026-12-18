@@ -2,6 +2,7 @@ package com.keepebble.companion.core
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,13 +11,16 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.keepebble.companion.clairvoyance.BluetoothParkingReceiver
 import com.keepebble.companion.clairvoyance.ClairvoyanceNavNotificationService
 import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
 import com.keepebble.companion.clairvoyance.ClairvoyanceSettings
+import com.keepebble.companion.clairvoyance.ParkingClearWorker
 import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
 import com.keepebble.companion.data.CredentialStore
 import com.keepebble.companion.pebble.EmulatorBridgeClient
@@ -42,10 +46,18 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
+data class PairedBluetoothDevice(
+    val name: String,
+    val address: String,
+)
+
 data class ActiveDestination(
     val name: String,
     val lat: Double,
     val lon: Double,
+    val iconId: Int = ClairvoyanceProtocol.ICON_QUEST_MARKER,
+    val sourcePoiId: String? = null,
+    val isParking: Boolean = false,
     val fromWatch: Boolean = false,
     val startedAtMs: Long = System.currentTimeMillis(),
 )
@@ -55,6 +67,9 @@ data class ClairvoyanceUiState(
     val watchActive: Boolean = false,
     val hasApiKey: Boolean = false,
     val hasLocationPermission: Boolean = false,
+    val hasBackgroundLocationPermission: Boolean = false,
+    val hasBluetoothPermission: Boolean = false,
+    val pairedBluetoothDevices: List<PairedBluetoothDevice> = emptyList(),
     val navListenerEnabled: Boolean = false,
     val activeDestinationName: String? = null,
     val currentSpeedTier: ClairvoyanceProtocol.SpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT,
@@ -97,6 +112,9 @@ class ClairvoyanceModule(
             settings = prefs.load(),
             hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
             hasLocationPermission = checkLocationPermission(),
+            hasBackgroundLocationPermission = checkBackgroundLocationPermission(),
+            hasBluetoothPermission = checkBluetoothPermission(),
+            pairedBluetoothDevices = loadPairedBluetoothDevices(),
             navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
         ),
     )
@@ -163,14 +181,94 @@ class ClairvoyanceModule(
     override fun isReadyForWatch(): Boolean = prefs.load().enabled
 
     fun refreshStateFromPrefs() {
+        val freshSettings = enforceTwoMinuteParkingClearIfElapsed()
         _uiState.update {
             it.copy(
-                settings = prefs.load(),
+                settings = freshSettings,
                 hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
                 hasLocationPermission = checkLocationPermission(),
+                hasBackgroundLocationPermission = checkBackgroundLocationPermission(),
+                hasBluetoothPermission = checkBluetoothPermission(),
+                pairedBluetoothDevices = loadPairedBluetoothDevices(),
                 navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
                 activeDestinationName = activeDestination?.name,
             )
+        }
+    }
+
+    fun refreshPairedDevices() {
+        _uiState.update {
+            it.copy(
+                hasBluetoothPermission = checkBluetoothPermission(),
+                pairedBluetoothDevices = loadPairedBluetoothDevices(),
+            )
+        }
+    }
+
+    fun selectParkingBluetoothDevice(device: PairedBluetoothDevice?) {
+        ParkingClearWorker.cancel(appContext)
+        val next = prefs.update { st ->
+            st.copy(
+                parkingBtAddress = device?.address,
+                parkingBtName = device?.name,
+                parkingBtConnectedSinceMs = 0L,
+            )
+        }
+        _uiState.update { it.copy(settings = next) }
+    }
+
+    fun saveCurrentLocationAsParking() {
+        scope.launch {
+            val loc = BluetoothParkingReceiver.captureBestParkingLocation(appContext, timeoutMs = 5_000L)
+                ?: getBestLastKnownLocation()
+            if (loc != null) {
+                ParkingClearWorker.cancel(appContext)
+                val next = prefs.update { st ->
+                    st.copy(
+                        savedParkingLat = loc.latitude,
+                        savedParkingLon = loc.longitude,
+                        savedParkingAtMs = System.currentTimeMillis(),
+                        parkingBtConnectedSinceMs = 0L,
+                    )
+                }
+                _uiState.update { it.copy(settings = next, lastError = null) }
+                applyCurrentSelectionAndSend(locationOverride = loc)
+            } else {
+                _uiState.update { it.copy(lastError = "No GPS fix available to save parking") }
+            }
+        }
+    }
+
+    fun clearSavedParking() {
+        ParkingClearWorker.cancel(appContext)
+        val next = prefs.update { st ->
+            st.copy(
+                savedParkingLat = null,
+                savedParkingLon = null,
+                savedParkingAtMs = 0L,
+            )
+        }
+        val clearDestToo = activeDestination?.isParking == true
+        if (clearDestToo) {
+            activeDestination = null
+            ClairvoyanceNavNotificationService.exitMapsNavigation()
+        }
+        _uiState.update {
+            it.copy(
+                settings = next,
+                activeDestinationName = if (clearDestToo) null else it.activeDestinationName,
+            )
+        }
+        scope.launch {
+            applyCurrentSelectionAndSend()
+        }
+    }
+
+    fun onParkingStateChanged() {
+        val next = enforceTwoMinuteParkingClearIfElapsed()
+        _uiState.update { it.copy(settings = next) }
+        scope.launch {
+            applyCurrentSelectionAndSend()
         }
     }
 
@@ -266,7 +364,15 @@ class ClairvoyanceModule(
                 val idx = data.getUInt(ClairvoyanceProtocol.KEY_POI_INDEX)?.toInt() ?: return
                 val target = lastSentPois.getOrNull(idx) ?: return
                 if (!target.isDestination && target.lat != 0.0 && target.lon != 0.0) {
-                    setDestination(target.name, target.lat, target.lon, launchMaps = true)
+                    setDestination(
+                        name = target.name,
+                        lat = target.lat,
+                        lon = target.lon,
+                        iconId = target.iconId,
+                        sourcePoiId = target.id,
+                        isParking = target.isParking,
+                        launchMaps = true,
+                    )
                 }
             }
             ClairvoyanceProtocol.MSG_W2P_CLEAR_DEST -> clearDestination(exitMaps = true)
@@ -434,12 +540,14 @@ class ClairvoyanceModule(
             loc.longitude,
         )
         val destPoi = buildDestinationPoi(loc.latitude, loc.longitude)
+        val parkingPoi = buildParkingPoi(loc.latitude, loc.longitude)
         val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
             candidates = relativeCandidates,
             maxPois = settings.maxPois,
             rangeMeters = radius,
             priorityOrder = settings.resolvedPriorityOrder(),
             destination = destPoi,
+            parking = parkingPoi,
         )
         selectedPois = chosen
         _uiState.update {
@@ -472,25 +580,79 @@ class ClairvoyanceModule(
             .roundToInt()
             .mod(360)
         return ClairvoyanceProtocol.NearbyPoi(
-            id = "active_destination",
-            name = "Destination",
+            id = dest.sourcePoiId ?: "active_destination",
+            name = dest.name.ifBlank { "Destination" },
             lat = dest.lat,
             lon = dest.lon,
-            iconId = ClairvoyanceProtocol.ICON_QUEST_MARKER,
+            iconId = if (dest.isParking) ClairvoyanceProtocol.ICON_PARKING_CAR else dest.iconId,
             bearingDeg = bearing,
             distanceMeters = dist,
-            primaryType = "destination",
+            primaryType = if (dest.isParking) "parking" else "destination",
             category = ClairvoyanceProtocol.PoiCategory.FOOD,
             priorityRank = 0,
             isDestination = true,
+            isParking = dest.isParking,
         )
     }
 
-    fun setDestination(name: String, lat: Double, lon: Double, launchMaps: Boolean) {
+    private fun buildParkingPoi(userLat: Double, userLon: Double): ClairvoyanceProtocol.NearbyPoi? {
+        val st = enforceTwoMinuteParkingClearIfElapsed()
+        val lat = st.savedParkingLat ?: return null
+        val lon = st.savedParkingLon ?: return null
+        val dist = ClairvoyanceProtocol.haversineMeters(userLat, userLon, lat, lon)
+            .roundToInt()
+            .coerceIn(0, 65535)
+        val bearing = ClairvoyanceProtocol.initialBearingDeg(userLat, userLon, lat, lon)
+            .roundToInt()
+            .mod(360)
+        return ClairvoyanceProtocol.NearbyPoi(
+            id = ClairvoyanceProtocol.PARKING_POI_ID,
+            name = "Parked Car",
+            lat = lat,
+            lon = lon,
+            iconId = ClairvoyanceProtocol.ICON_PARKING_CAR,
+            bearingDeg = bearing,
+            distanceMeters = dist,
+            primaryType = "parking",
+            category = ClairvoyanceProtocol.PoiCategory.SERVICES,
+            priorityRank = 0,
+            isDestination = false,
+            isParking = true,
+        )
+    }
+
+    private fun enforceTwoMinuteParkingClearIfElapsed(): ClairvoyanceSettings {
+        val cur = prefs.load()
+        val since = cur.parkingBtConnectedSinceMs
+        if (cur.hasSavedParking && since > 0L && (System.currentTimeMillis() - since) >= ParkingClearWorker.CLEAR_DELAY_MS) {
+            ParkingClearWorker.cancel(appContext)
+            return prefs.update {
+                it.copy(
+                    savedParkingLat = null,
+                    savedParkingLon = null,
+                    savedParkingAtMs = 0L,
+                )
+            }
+        }
+        return cur
+    }
+
+    fun setDestination(
+        name: String,
+        lat: Double,
+        lon: Double,
+        iconId: Int = ClairvoyanceProtocol.ICON_QUEST_MARKER,
+        sourcePoiId: String? = null,
+        isParking: Boolean = false,
+        launchMaps: Boolean,
+    ) {
         activeDestination = ActiveDestination(
             name = name.ifBlank { "Destination" },
             lat = lat,
             lon = lon,
+            iconId = if (isParking) ClairvoyanceProtocol.ICON_PARKING_CAR else iconId,
+            sourcePoiId = sourcePoiId,
+            isParking = isParking,
             fromWatch = launchMaps,
             startedAtMs = System.currentTimeMillis(),
         )
@@ -556,10 +718,16 @@ class ClairvoyanceModule(
                     )
                 }.getOrNull()?.firstOrNull()
                 if (match != null) {
+                    val nearbyMatch = cachedCandidates.firstOrNull { cand ->
+                        ClairvoyanceProtocol.haversineMeters(match.latitude, match.longitude, cand.lat, cand.lon) <= 60.0
+                    }
                     activeDestination = ActiveDestination(
                         name = destinationHint,
                         lat = match.latitude,
                         lon = match.longitude,
+                        iconId = nearbyMatch?.iconId ?: ClairvoyanceProtocol.ICON_QUEST_MARKER,
+                        sourcePoiId = nearbyMatch?.id,
+                        isParking = false,
                         fromWatch = false,
                         startedAtMs = System.currentTimeMillis(),
                     )
@@ -624,12 +792,14 @@ class ClairvoyanceModule(
                 .take(120)
             cachedCandidates = relativeCandidates
             val destPoi = buildDestinationPoi(location.latitude, location.longitude)
+            val parkingPoi = buildParkingPoi(location.latitude, location.longitude)
             val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
                 candidates = relativeCandidates,
                 maxPois = settings.maxPois,
                 rangeMeters = radius,
                 priorityOrder = settings.resolvedPriorityOrder(),
                 destination = destPoi,
+                parking = parkingPoi,
             )
             selectedPois = chosen
 
@@ -684,6 +854,41 @@ class ClairvoyanceModule(
     private fun checkLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun checkBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun checkBluetoothPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun loadPairedBluetoothDevices(): List<PairedBluetoothDevice> {
+        if (!checkBluetoothPermission()) return emptyList()
+        val adapter = runCatching {
+            appContext.getSystemService(BluetoothManager::class.java)?.adapter
+        }.getOrNull() ?: return emptyList()
+        return runCatching {
+            adapter.bondedDevices.orEmpty()
+                .mapNotNull { dev ->
+                    val addr = runCatching { dev.address }.getOrNull()?.trim().orEmpty()
+                    if (addr.isEmpty()) return@mapNotNull null
+                    val devName = runCatching { dev.name }.getOrNull()?.trim()
+                        ?.takeIf { it.isNotEmpty() } ?: addr
+                    PairedBluetoothDevice(name = devName, address = addr)
+                }
+                .sortedBy { it.name.lowercase(Locale.getDefault()) }
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun sendStateAndPoisToWatch(

@@ -63,6 +63,10 @@ class ClairvoyanceTest {
         assertEquals(63, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("historical_landmark"))
         assertEquals(ClairvoyanceProtocol.ICON_DEFAULT_LANDMARK, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("unknown_xyz"))
         assertEquals(63, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("cemetery"))
+        // Car icon (#1) is reserved exclusively for saved parking locations
+        assertTrue(ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("car") != ClairvoyanceProtocol.ICON_PARKING_CAR)
+        assertTrue(ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("car_rental") != ClairvoyanceProtocol.ICON_PARKING_CAR)
+        assertTrue(ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("car_dealer") != ClairvoyanceProtocol.ICON_PARKING_CAR)
     }
 
     @Test
@@ -90,7 +94,11 @@ class ClairvoyanceTest {
         for (i in picked.indices) {
             assertEquals(picked[i].bearingDeg, unpacked[i].bearingDeg)
             assertEquals(picked[i].distanceMeters, unpacked[i].distanceMeters)
-            val expectedIcon = if (picked[i].iconId == 0) ClairvoyanceProtocol.ICON_DEFAULT_LANDMARK else picked[i].iconId
+            val expectedIcon = if (picked[i].iconId == 0 || picked[i].iconId == 1) {
+                ClairvoyanceProtocol.ICON_DEFAULT_LANDMARK
+            } else {
+                picked[i].iconId
+            }
             assertEquals(expectedIcon, unpacked[i].iconId)
             assertTrue(picked[i].name.startsWith(unpacked[i].name))
             assertTrue(unpacked[i].name.toByteArray(Charsets.UTF_8).size <= ClairvoyanceProtocol.MAX_POI_NAME_BYTES)
@@ -128,10 +136,10 @@ class ClairvoyanceTest {
         )
         val dest = ClairvoyanceProtocol.NearbyPoi(
             id = "dest_1",
-            name = "Home Base",
+            name = "Destination",
             lat = 40.05,
             lon = -75.0,
-            iconId = 27,
+            iconId = ClairvoyanceProtocol.ICON_QUEST_MARKER,
             bearingDeg = 200,
             distanceMeters = 6000,
             isDestination = true,
@@ -160,6 +168,90 @@ class ClairvoyanceTest {
         assertEquals("Destination", unpacked[0].name)
         assertEquals(ClairvoyanceProtocol.ICON_QUEST_MARKER, unpacked[0].iconId)
         assertEquals(false, unpacked[1].isDestination)
+    }
+
+    @Test
+    fun `destination preserves POI icon while parking uses exclusive Car icon and merges when navigated`() {
+        val diner = ClairvoyanceProtocol.NearbyPoi(
+            id = "diner_1",
+            name = "Highway Diner",
+            lat = 40.008,
+            lon = -75.0,
+            iconId = 2,
+            bearingDeg = 90,
+            distanceMeters = 950,
+            primaryType = "restaurant",
+            category = ClairvoyanceProtocol.PoiCategory.FOOD,
+        )
+        val shop = ClairvoyanceProtocol.NearbyPoi(
+            id = "shop_1",
+            name = "General Store",
+            lat = 40.003,
+            lon = -75.002,
+            iconId = 19,
+            bearingDeg = 310,
+            distanceMeters = 420,
+            primaryType = "store",
+            category = ClairvoyanceProtocol.PoiCategory.STORES,
+        )
+        val parking = ClairvoyanceProtocol.NearbyPoi(
+            id = ClairvoyanceProtocol.PARKING_POI_ID,
+            name = "Parked Car",
+            lat = 40.001,
+            lon = -75.001,
+            iconId = ClairvoyanceProtocol.ICON_PARKING_CAR,
+            bearingDeg = 225,
+            distanceMeters = 150,
+            isParking = true,
+        )
+        val poiDest = diner.copy(isDestination = true)
+
+        val picked = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = listOf(diner, shop),
+            maxPois = 10,
+            rangeMeters = 1000,
+            destination = poiDest,
+            parking = parking,
+        )
+
+        // Diner destination preserves its iconId=2 + name and is deduplicated from normal candidates
+        assertEquals(3, picked.size)
+        assertTrue(picked[0].isDestination)
+        assertEquals(false, picked[0].isParking)
+        assertEquals(2, picked[0].iconId)
+        assertEquals("Highway Diner", picked[0].name)
+
+        // Standalone parking retains exclusive Car icon (#1) and isParking=true
+        assertEquals(false, picked[1].isDestination)
+        assertTrue(picked[1].isParking)
+        assertEquals(ClairvoyanceProtocol.ICON_PARKING_CAR, picked[1].iconId)
+        assertEquals("Parked Car", picked[1].name)
+
+        val unpacked = ClairvoyanceProtocol.unpackPoiBatch(ClairvoyanceProtocol.packPoiBatch(picked))
+        assertEquals(3, unpacked.size)
+        assertTrue(unpacked[0].isDestination)
+        assertEquals(2, unpacked[0].iconId)
+        assertEquals("Highway Diner", unpacked[0].name)
+        assertTrue(unpacked[1].isParking)
+        assertEquals(ClairvoyanceProtocol.ICON_PARKING_CAR, unpacked[1].iconId)
+
+        // Navigating to parked car merges into one combined Destination+Parking entry
+        val merged = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = listOf(diner, shop),
+            maxPois = 10,
+            rangeMeters = 1000,
+            destination = parking.copy(isDestination = true),
+            parking = parking,
+        )
+        val parkEntries = merged.filter { it.isParking }
+        assertEquals(1, parkEntries.size)
+        assertTrue(parkEntries[0].isDestination)
+        assertEquals(ClairvoyanceProtocol.ICON_PARKING_CAR, parkEntries[0].iconId)
+
+        val mergedUnpacked = ClairvoyanceProtocol.unpackPoiBatch(ClairvoyanceProtocol.packPoiBatch(merged))
+        assertTrue(mergedUnpacked[0].isDestination)
+        assertTrue(mergedUnpacked[0].isParking)
+        assertEquals(ClairvoyanceProtocol.ICON_PARKING_CAR, mergedUnpacked[0].iconId)
     }
 
     @Test

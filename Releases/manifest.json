@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T17:28:00Z",
+    "updatedAtUtc":  "2026-12-18T17:35:54Z",
     "core":  {
-                 "versionCode":  14,
-                 "versionName":  "1.10.1",
+                 "versionCode":  15,
+                 "versionName":  "1.10.2",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "ca26994af7d7d294afbcd79d48580263c0f3eb393929440746c3006607932953",
+                 "sha256":  "3c66fbc27fe16bbd4e004f393b4f2a792140e4576635c6d86da9cb1233b85478",
                  "sizeBytes":  13446478,
-                 "notes":  "v1.10.1: Fix setting Clairvoyance destination while phone screen is off or locked"
+                 "notes":  "v1.10.2: Handle Save Parking command from Clairvoyance watch menu"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.7.0",
+                          "version":  "1.7.1",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "aecf327df7727be316908e188d7e9d996331cd332ed6b2b21c223d0b837f0ed1",
-                          "sizeBytes":  34687,
-                          "notes":  "v1.7.0: Skyrim SELECT menu, bigger Quest Marker overlay, 64 POIs, and destination overlap fixes"
+                          "sha256":  "ee19c251d9896d44627928698ef3bcaafc919833a1fb346d44b43505279a53af",
+                          "sizeBytes":  35006,
+                          "notes":  "v1.7.1: Add Save Parking option to Skyrim SELECT menu"
                       }
                   ]
 }

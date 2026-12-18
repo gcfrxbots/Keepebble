@@ -67,7 +67,7 @@ class ClairvoyancePreferences(context: Context) {
             enabled = prefs.getBoolean(KEY_ENABLED, true),
             headingMode = prefs.getInt(KEY_HEADING_MODE, ClairvoyanceProtocol.HEADING_WATCH.toInt())
                 .coerceIn(0, 2),
-            maxPois = prefs.getInt(KEY_MAX_POIS, 24).coerceIn(6, 36),
+            maxPois = prefs.getInt(KEY_MAX_POIS, 24).coerceIn(6, 64),
             useOsmFallback = prefs.getBoolean(KEY_USE_OSM_FALLBACK, true),
             priorityOrderIds = ClairvoyanceSettings.normalizePriorityIds(rawOrder),
             parkingBtAddress = prefs.getString(KEY_PARKING_BT_ADDR, null)?.takeIf { it.isNotBlank() },
@@ -84,7 +84,7 @@ class ClairvoyancePreferences(context: Context) {
         val normalizedOrder = ClairvoyanceSettings.normalizePriorityIds(rawNext.priorityOrderIds)
         val next = rawNext.copy(
             headingMode = rawNext.headingMode.coerceIn(0, 2),
-            maxPois = rawNext.maxPois.coerceIn(6, 36),
+            maxPois = rawNext.maxPois.coerceIn(6, 64),
             priorityOrderIds = normalizedOrder,
             parkingBtAddress = rawNext.parkingBtAddress?.trim()?.takeIf { it.isNotEmpty() },
             parkingBtName = rawNext.parkingBtName?.trim()?.takeIf { it.isNotEmpty() },

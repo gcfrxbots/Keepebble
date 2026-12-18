@@ -193,19 +193,22 @@ class GooglePlacesClient(
         if (maxPois <= 16 && radiusMeters <= 1000) {
             return@coroutineScope searchNearbyGoogleMaps(apiKey, lat, lon, radiusMeters, maxResultCount = 20)
         }
-        val topTypes = buildList {
-            for (cat in priorityOrder.take(3)) {
-                when (cat) {
-                    ClairvoyanceProtocol.PoiCategory.FOOD -> addAll(listOf("restaurant", "fast_food_restaurant", "cafe", "bar"))
-                    ClairvoyanceProtocol.PoiCategory.FUEL -> addAll(listOf("gas_station", "electric_vehicle_charging_station"))
-                    ClairvoyanceProtocol.PoiCategory.STORES -> addAll(listOf("supermarket", "grocery_store", "convenience_store", "shopping_mall", "pharmacy"))
-                    ClairvoyanceProtocol.PoiCategory.LODGING -> addAll(listOf("hotel", "motel"))
-                    ClairvoyanceProtocol.PoiCategory.ENTERTAINMENT -> addAll(listOf("park", "movie_theater", "museum"))
-                    ClairvoyanceProtocol.PoiCategory.SERVICES -> addAll(listOf("bank", "hospital", "parking"))
-                    ClairvoyanceProtocol.PoiCategory.CIVIC_OTHER -> add("church")
-                }
-            }
-        }.distinct()
+        fun typesForCategory(cat: ClairvoyanceProtocol.PoiCategory): List<String> = when (cat) {
+            ClairvoyanceProtocol.PoiCategory.FOOD -> listOf("restaurant", "fast_food_restaurant", "cafe", "bar")
+            ClairvoyanceProtocol.PoiCategory.FUEL -> listOf("gas_station", "electric_vehicle_charging_station")
+            ClairvoyanceProtocol.PoiCategory.STORES -> listOf("supermarket", "grocery_store", "convenience_store", "shopping_mall", "pharmacy")
+            ClairvoyanceProtocol.PoiCategory.LODGING -> listOf("hotel", "motel")
+            ClairvoyanceProtocol.PoiCategory.ENTERTAINMENT -> listOf("park", "movie_theater", "museum")
+            ClairvoyanceProtocol.PoiCategory.SERVICES -> listOf("bank", "hospital", "parking")
+            ClairvoyanceProtocol.PoiCategory.CIVIC_OTHER -> listOf("church")
+        }
+
+        val topTypes = priorityOrder.take(3).flatMap(::typesForCategory).distinct()
+        val midTypes = if (maxPois > 32) {
+            priorityOrder.drop(3).take(3).flatMap(::typesForCategory).distinct()
+        } else {
+            emptyList()
+        }
 
         val priorityJob = async {
             searchNearbyGoogleMaps(
@@ -216,6 +219,20 @@ class GooglePlacesClient(
                 maxResultCount = 20,
                 includedTypes = topTypes,
             )
+        }
+        val midJob = if (midTypes.isNotEmpty()) {
+            async {
+                searchNearbyGoogleMaps(
+                    apiKey = apiKey,
+                    lat = lat,
+                    lon = lon,
+                    radiusMeters = radiusMeters,
+                    maxResultCount = 20,
+                    includedTypes = midTypes,
+                )
+            }
+        } else {
+            null
         }
         val generalJob = async {
             searchNearbyGoogleMaps(
@@ -229,11 +246,15 @@ class GooglePlacesClient(
         }
 
         val r1 = priorityJob.await()
+        val rMid = midJob?.await()
         val r2 = generalJob.await()
         when {
-            r1.isSuccess || r2.isSuccess -> {
-                val merged = (r1.getOrDefault(emptyList()) + r2.getOrDefault(emptyList()))
-                    .distinctBy { it.id }
+            r1.isSuccess || rMid?.isSuccess == true || r2.isSuccess -> {
+                val merged = (
+                    r1.getOrDefault(emptyList()) +
+                        (rMid?.getOrDefault(emptyList()) ?: emptyList()) +
+                        r2.getOrDefault(emptyList())
+                    ).distinctBy { it.id }
                 Result.success(merged)
             }
             else -> r2
@@ -437,7 +458,7 @@ class GooglePlacesClient(
                   nw($bbox)["name"]["leisure"~"^(park|fitness_centre|sports_centre|stadium|bowling_alley|swimming_pool|water_park)$"];
                   nw($nearBbox)["name"]["amenity"~"^(place_of_worship|school|library|post_office)$"];
                 );
-                out center ${limit.coerceIn(1, 120)};
+                out center ${limit.coerceIn(1, 160)};
             """.trimIndent()
 
             val endpoints = overpassEndpoints ?: if (overpassEndpoint != OVERPASS_URL) {

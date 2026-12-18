@@ -605,4 +605,84 @@ class ClairvoyanceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `packPoiBatches splits 64 POIs into valid chunks and round-trips cleanly`() {
+        val widePool = (0 until 72).map { idx ->
+            ClairvoyanceProtocol.NearbyPoi(
+                id = "poi64_$idx",
+                name = "Long Tavern Landmark Name #$idx",
+                lat = 40.0 + idx * 0.001,
+                lon = -75.0 + idx * 0.001,
+                iconId = 2 + (idx % 40),
+                bearingDeg = (idx * 5) % 360,
+                distanceMeters = 100 + idx * 45,
+                primaryType = "restaurant",
+                category = ClairvoyanceProtocol.PoiCategory.FOOD,
+            )
+        }
+        val picked = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = widePool,
+            maxPois = 64,
+            rangeMeters = 12_000,
+        )
+        assertEquals(64, picked.size)
+
+        val chunks = ClairvoyanceProtocol.packPoiBatches(picked, maxBytesPerChunk = 1024)
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.size <= 1024 })
+        val unpacked = chunks.flatMap { ClairvoyanceProtocol.unpackPoiBatch(it) }
+        assertEquals(64, unpacked.size)
+        for (i in picked.indices) {
+            assertEquals(picked[i].bearingDeg, unpacked[i].bearingDeg)
+            assertEquals(picked[i].distanceMeters, unpacked[i].distanceMeters)
+        }
+    }
+
+    @Test
+    fun `selectPrioritizedPois excludedIds hides visible POIs while preserving destination and parking`() {
+        val p1 = ClairvoyanceProtocol.NearbyPoi(
+            id = "food_1",
+            name = "Bree Bakery",
+            lat = 40.001,
+            lon = -75.0,
+            iconId = 42,
+            bearingDeg = 10,
+            distanceMeters = 120,
+            primaryType = "bakery",
+        )
+        val p2 = ClairvoyanceProtocol.NearbyPoi(
+            id = "food_2",
+            name = "Prancing Pony",
+            lat = 40.002,
+            lon = -75.0,
+            iconId = 2,
+            bearingDeg = 90,
+            distanceMeters = 220,
+            primaryType = "restaurant",
+        )
+        val parking = ClairvoyanceProtocol.NearbyPoi(
+            id = ClairvoyanceProtocol.PARKING_POI_ID,
+            name = "Parked Car",
+            lat = 40.003,
+            lon = -75.0,
+            iconId = ClairvoyanceProtocol.ICON_PARKING_CAR,
+            bearingDeg = 180,
+            distanceMeters = 80,
+            isParking = true,
+        )
+
+        val picked = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = listOf(p1, p2),
+            maxPois = 10,
+            rangeMeters = 1000,
+            destination = p1.copy(isDestination = true),
+            parking = parking,
+            excludedIds = setOf("food_1", "food_2", ClairvoyanceProtocol.PARKING_POI_ID),
+        )
+
+        assertTrue(picked.any { it.isDestination && it.id == "food_1" })
+        assertTrue(picked.any { it.isParking && it.id == ClairvoyanceProtocol.PARKING_POI_ID })
+        assertTrue(picked.none { it.id == "food_2" })
+    }
 }

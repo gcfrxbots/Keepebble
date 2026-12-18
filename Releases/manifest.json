@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T16:46:51Z",
+    "updatedAtUtc":  "2026-12-18T17:12:40Z",
     "core":  {
-                 "versionCode":  12,
-                 "versionName":  "1.9.2",
+                 "versionCode":  13,
+                 "versionName":  "1.10.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "73bac0b362da66d90ffc6df6adb56d37cc4842583e67bc72c38974a76a7a9711",
+                 "sha256":  "dc0ca53dc1e6bb2e686ff9966f818ecaaefe6f6fe45a0ee68bc81df25c4dd0ef",
                  "sizeBytes":  13446482,
-                 "notes":  "v1.9.2: Add fast Komoot Photon OSM server + regional Dresel Overpass fallback to fix capacity errors"
+                 "notes":  "v1.10.0: 64-POI support with bidirectional sync, Find New POIs, and launch auto-range expansion"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.6.0",
+                          "version":  "1.7.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "0a9a8d9c9f1137c0e884e0cf4d49904b17e77615c3a7e0f99fc51684dd54109b",
-                          "sizeBytes":  31279,
-                          "notes":  "v1.6.0: Parking car marker and small Quest Marker overlay on destination icons"
+                          "sha256":  "aecf327df7727be316908e188d7e9d996331cd332ed6b2b21c223d0b837f0ed1",
+                          "sizeBytes":  34687,
+                          "notes":  "v1.7.0: Skyrim SELECT menu, bigger Quest Marker overlay, 64 POIs, and destination overlap fixes"
                       }
                   ]
 }

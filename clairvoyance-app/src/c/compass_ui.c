@@ -38,15 +38,42 @@ static uint8_t s_hold_poi_idx = 0;
 static uint16_t s_hold_elapsed_ms = 0;
 static uint16_t s_dest_toast_ticks = 0;
 static bool s_dest_toast_canceled = false;
-static uint16_t s_pause_elapsed_ms = 0;
-static uint8_t s_motion_scale_pct = 100;
+static uint16_t s_dest_cooldown_ticks = 0;
+static char s_custom_toast[28] = "";
+static uint16_t s_custom_toast_ticks = 0;
 static bool s_needs_calib_hint = false;
 static AppTimer *s_anim_timer = NULL;
 
 #define DEST_HOLD_TOTAL_MS 2000
-#define PAUSE_DECEL_MS     350
-#define PAUSE_HOLD_END_MS  3350
-#define PAUSE_TOTAL_MS     3800
+
+typedef struct {
+  uint8_t idx;
+  int16_t base_size;
+  uint8_t opacity_pct;
+  int32_t bearing_tenth;
+  uint8_t rank;
+  uint8_t icon_id;
+  bool is_dest;
+  bool is_parking;
+} CirclePoi;
+
+typedef struct {
+  uint8_t idx;
+  int16_t x;
+  int16_t y;
+  int16_t size;
+  uint8_t opacity_pct;
+  int32_t abs_delta;
+  uint8_t icon_id;
+  bool is_dest;
+  bool is_parking;
+  bool is_pinned;
+} VisiblePoi;
+
+// Static buffers keep 64-POI layout safely off Pebble's ~8 KB stack
+static CirclePoi s_circle[MAX_POIS];
+static CirclePoi s_admitted[MAX_POIS];
+static VisiblePoi s_placed[MAX_POIS];
 
 static int32_t wrap_tenth(int32_t deg_tenth) {
   int32_t m = deg_tenth % 3600;
@@ -65,42 +92,22 @@ static void anim_timer_cb(void *ctx) {
   s_anim_timer = NULL;
   bool keep_going = false;
 
-  // Smooth Select-Tap Pause envelope: 100% -> 0% (350ms) -> 0% (3.0s) -> 100% (450ms)
-  if (s_pause_elapsed_ms > 0) {
-    s_pause_elapsed_ms += ANIM_STEP_MS;
-    if (s_pause_elapsed_ms < PAUSE_DECEL_MS) {
-      s_motion_scale_pct = (uint8_t)(100 - (s_pause_elapsed_ms * 100) / PAUSE_DECEL_MS);
-      keep_going = true;
-    } else if (s_pause_elapsed_ms < PAUSE_HOLD_END_MS) {
-      s_motion_scale_pct = 0;
-      keep_going = true;
-    } else if (s_pause_elapsed_ms < PAUSE_TOTAL_MS) {
-      s_motion_scale_pct = (uint8_t)(((s_pause_elapsed_ms - PAUSE_HOLD_END_MS) * 100) / (PAUSE_TOTAL_MS - PAUSE_HOLD_END_MS));
-      keep_going = true;
-    } else {
-      s_pause_elapsed_ms = 0;
-      s_motion_scale_pct = 100;
-    }
-  }
-
-  // Deepened two-stage circular EMA glide modulated by s_motion_scale_pct
+  // Deepened two-stage circular EMA glide
   int32_t d1 = shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
   int32_t d2 = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
-  if (s_motion_scale_pct > 0) {
-    if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3 && s_motion_scale_pct == 100) {
-      s_mid_heading_tenth = s_target_heading_tenth;
-      s_display_heading_tenth = s_target_heading_tenth;
-    } else {
-      int32_t s1 = (d1 * 7 * (int32_t)s_motion_scale_pct) / 5000;
-      if (s1 == 0 && d1 != 0 && s_motion_scale_pct >= 25) s1 = (d1 > 0) ? 1 : -1;
-      s_mid_heading_tenth = wrap_tenth(s_mid_heading_tenth + s1);
+  if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3) {
+    s_mid_heading_tenth = s_target_heading_tenth;
+    s_display_heading_tenth = s_target_heading_tenth;
+  } else {
+    int32_t s1 = (d1 * 7) / 50;
+    if (s1 == 0 && d1 != 0) s1 = (d1 > 0) ? 1 : -1;
+    s_mid_heading_tenth = wrap_tenth(s_mid_heading_tenth + s1);
 
-      int32_t d2_next = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
-      int32_t s2 = (d2_next * 7 * (int32_t)s_motion_scale_pct) / 5000;
-      if (s2 == 0 && d2_next != 0 && s_motion_scale_pct >= 25) s2 = (d2_next > 0) ? 1 : -1;
-      s_display_heading_tenth = wrap_tenth(s_display_heading_tenth + s2);
-      keep_going = true;
-    }
+    int32_t d2_next = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
+    int32_t s2 = (d2_next * 7) / 50;
+    if (s2 == 0 && d2_next != 0) s2 = (d2_next > 0) ? 1 : -1;
+    s_display_heading_tenth = wrap_tenth(s_display_heading_tenth + s2);
+    keep_going = true;
   }
 
   int32_t rdiff = (int32_t)s_target_range_m - (int32_t)s_display_range_m;
@@ -129,12 +136,25 @@ static void anim_timer_cb(void *ctx) {
       keep_going = true;
     }
   }
+  if (s_custom_toast_ticks > 0) {
+    s_custom_toast_ticks--;
+    if (s_custom_toast_ticks > 0) {
+      keep_going = true;
+    }
+  }
+  if (s_dest_cooldown_ticks > 0) {
+    s_dest_cooldown_ticks--;
+    if (s_dest_cooldown_ticks > 0) {
+      keep_going = true;
+    }
+  }
   if (s_hold_active) {
     s_hold_elapsed_ms += ANIM_STEP_MS;
     if (s_hold_elapsed_ms >= DEST_HOLD_TOTAL_MS) {
       s_hold_elapsed_ms = DEST_HOLD_TOTAL_MS;
       s_hold_active = false;
       s_hold_completed = true;
+      s_dest_cooldown_ticks = 35;
       s_dest_toast_ticks = 45;
       s_dest_toast_canceled = s_hold_is_cancel;
       vibes_double_pulse();
@@ -159,8 +179,9 @@ void compass_ui_init(Layer *view_layer) {
   s_hold_active = false;
   s_hold_completed = false;
   s_hold_is_cancel = false;
-  s_pause_elapsed_ms = 0;
-  s_motion_scale_pct = 100;
+  s_dest_cooldown_ticks = 0;
+  s_custom_toast[0] = '\0';
+  s_custom_toast_ticks = 0;
   if (!s_atlas) {
     s_atlas = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_POI_ATLAS);
   }
@@ -204,16 +225,13 @@ void compass_ui_set_heading(int32_t target_heading_tenth, bool needs_calib_hint)
   } else {
     s_target_heading_tenth = wrapped;
   }
-  if (s_motion_scale_pct == 0) {
-    return;
-  }
-  int32_t d1 = shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
-  int32_t d2 = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
+  int16_t d1 = (int16_t)shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
+  int16_t d2 = (int16_t)shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
   if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3 &&
-      s_motion_scale_pct == 100 && s_pause_elapsed_ms == 0 &&
       s_display_range_m == s_target_range_m &&
       s_zoom_anim_step == 0 && s_range_badge_ticks == 0 &&
-      !s_hold_active && s_dest_toast_ticks == 0) {
+      !s_hold_active && s_dest_toast_ticks == 0 &&
+      s_custom_toast_ticks == 0 && s_dest_cooldown_ticks == 0) {
     s_mid_heading_tenth = s_target_heading_tenth;
     s_display_heading_tenth = s_target_heading_tenth;
     if (s_layer) layer_mark_dirty(s_layer);
@@ -257,6 +275,9 @@ int16_t compass_ui_get_focused_poi_index(void) {
 }
 
 void compass_ui_start_dest_hold(uint8_t poi_idx, bool is_cancel) {
+  if (s_dest_cooldown_ticks > 0) {
+    return;
+  }
   s_hold_active = true;
   s_hold_completed = false;
   s_hold_is_cancel = is_cancel;
@@ -278,14 +299,11 @@ bool compass_ui_cancel_dest_hold(void) {
   return was_completed;
 }
 
-void compass_ui_toggle_pause(void) {
-  if (s_pause_elapsed_ms == 0) {
-    s_pause_elapsed_ms = 1;
-    s_motion_scale_pct = 100;
-  } else if (s_pause_elapsed_ms < PAUSE_HOLD_END_MS) {
-    // Smoothly ramp back up from 0% -> 100% if tapped again while paused
-    s_pause_elapsed_ms = PAUSE_HOLD_END_MS;
-  }
+void compass_ui_show_toast(const char *msg) {
+  if (!msg || msg[0] == '\0') return;
+  strncpy(s_custom_toast, msg, sizeof(s_custom_toast) - 1);
+  s_custom_toast[sizeof(s_custom_toast) - 1] = '\0';
+  s_custom_toast_ticks = 45;
   if (!s_anim_timer) {
     s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
   }
@@ -536,31 +554,6 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
 
   // 1) Evaluate ALL in-range POIs across the FULL 360-deg circle before FOV clipping.
   // Keeping anti-overlap heading-independent guarantees icons never morph as you turn!
-  typedef struct {
-    uint8_t idx;
-    int16_t base_size;
-    uint8_t opacity_pct;
-    int32_t bearing_tenth;
-    uint8_t rank;
-    uint8_t icon_id;
-    bool is_dest;
-    bool is_parking;
-  } CirclePoi;
-
-  typedef struct {
-    uint8_t idx;
-    int16_t x;
-    int16_t y;
-    int16_t size;
-    uint8_t opacity_pct;
-    int32_t abs_delta;
-    uint8_t icon_id;
-    bool is_dest;
-    bool is_parking;
-    bool is_pinned;
-  } VisiblePoi;
-
-  CirclePoi circle[MAX_POIS];
   uint8_t circle_count = 0;
 
   uint16_t effective_range = (s_display_range_m >= 50) ? s_display_range_m : 500;
@@ -572,7 +565,7 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     if (poi->is_destination) {
       int32_t capped = (poi->dist_m < effective_range) ? poi->dist_m : effective_range;
       int32_t close_pct = 100 - (capped * 100) / effective_range;
-      base_sz = (int16_t)(36 + (close_pct * 14) / 100);
+      base_sz = (int16_t)(28 + (close_pct * 24) / 100);
       base_op = 100;
     } else if (poi->is_parking) {
       int32_t capped = (poi->dist_m < effective_range) ? poi->dist_m : effective_range;
@@ -595,7 +588,7 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
       }
     }
 
-    circle[circle_count++] = (CirclePoi){
+    s_circle[circle_count++] = (CirclePoi){
       .idx = i,
       .base_size = base_sz,
       .opacity_pct = base_op,
@@ -610,8 +603,8 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   // Deterministic full-360 sort: Destination -> Parking -> Priority Rank -> Closest Distance
   for (uint8_t i = 0; i + 1 < circle_count; i++) {
     for (uint8_t j = i + 1; j < circle_count; j++) {
-      const CirclePoi *a = &circle[i];
-      const CirclePoi *b = &circle[j];
+      const CirclePoi *a = &s_circle[i];
+      const CirclePoi *b = &s_circle[j];
       bool swap = false;
       if (a->is_dest != b->is_dest) {
         swap = b->is_dest;
@@ -623,26 +616,25 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
         swap = (st->pois[b->idx].dist_m < st->pois[a->idx].dist_m);
       }
       if (swap) {
-        CirclePoi tmp = circle[i];
-        circle[i] = circle[j];
-        circle[j] = tmp;
+        CirclePoi tmp = s_circle[i];
+        s_circle[i] = s_circle[j];
+        s_circle[j] = tmp;
       }
     }
   }
 
-  // Full-360 circular anti-overlap (<= 15% overlap; Destination & Parking are never evicted)
-  CirclePoi admitted[MAX_POIS];
+  // Full-360 circular anti-overlap (<= 15% overlap; Destination & Parking never evicted,
+  // and normal POIs collide against both so nothing pops in beside/under a Destination)
   uint8_t admit_count = 0;
   for (uint8_t i = 0; i < circle_count; i++) {
-    const CirclePoi *cand = &circle[i];
+    const CirclePoi *cand = &s_circle[i];
     bool collides = false;
     if (!cand->is_dest && !cand->is_parking) {
       for (uint8_t p = 0; p < admit_count; p++) {
-        if (admitted[p].is_dest) continue;
-        int32_t sep_tenth = shortest_arc_tenth(cand->bearing_tenth, admitted[p].bearing_tenth);
+        int32_t sep_tenth = shortest_arc_tenth(cand->bearing_tenth, s_admitted[p].bearing_tenth);
         if (sep_tenth < 0) sep_tenth = -sep_tenth;
         int16_t sep_px = (int16_t)((sep_tenth * 3) / 10);
-        int16_t min_sep = (int16_t)(((cand->base_size + admitted[p].base_size) * 85) / 200);
+        int16_t min_sep = (int16_t)(((cand->base_size + s_admitted[p].base_size) * 85) / 200);
         if (sep_px < min_sep) {
           collides = true;
           break;
@@ -650,16 +642,15 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
       }
     }
     if (!collides) {
-      admitted[admit_count++] = *cand;
+      s_admitted[admit_count++] = *cand;
     }
   }
 
   // 2) Project admitted POIs onto the visible FOV with smooth edge enter/exit scale & opacity
-  VisiblePoi placed[MAX_POIS];
   uint8_t vis_count = 0;
   int16_t anim_y_off = (int16_t)((-s_zoom_dir * (int32_t)s_zoom_anim_step) / 3);
   for (uint8_t i = 0; i < admit_count; i++) {
-    const CirclePoi *cand = &admitted[i];
+    const CirclePoi *cand = &s_admitted[i];
     int32_t delta = shortest_arc_tenth(cand->bearing_tenth, s_display_heading_tenth);
     int32_t abs_d = (delta < 0) ? -delta : delta;
 
@@ -704,7 +695,7 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
       }
     }
 
-    placed[vis_count++] = (VisiblePoi){
+    s_placed[vis_count++] = (VisiblePoi){
       .idx = cand->idx,
       .x = px,
       .y = (int16_t)(COMPASS_Y + anim_y_off),
@@ -718,20 +709,29 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     };
   }
 
-  // Identify centered POI among placed icons
+  // Identify centered POI among placed icons (prefer unpinned Destination over overlapping POIs)
   int16_t focused_poi_idx = -1;
   int16_t focused_x = CENTER_X;
   int16_t focused_y = COMPASS_Y;
   int16_t focused_size = 40;
   int32_t best_abs_delta = FOCUS_THRESH_TENTH + 1;
+  bool focused_is_dest = false;
   for (uint8_t i = 0; i < vis_count; i++) {
-    if (placed[i].is_pinned) continue;
-    if (placed[i].abs_delta <= FOCUS_THRESH_TENTH && placed[i].abs_delta < best_abs_delta) {
-      best_abs_delta = placed[i].abs_delta;
-      focused_poi_idx = placed[i].idx;
-      focused_x = placed[i].x;
-      focused_y = placed[i].y;
-      focused_size = placed[i].size;
+    if (s_placed[i].is_pinned) continue;
+    if (s_placed[i].abs_delta > FOCUS_THRESH_TENTH) continue;
+    bool take = false;
+    if (s_placed[i].is_dest != focused_is_dest) {
+      take = s_placed[i].is_dest;
+    } else if (s_placed[i].abs_delta < best_abs_delta) {
+      take = true;
+    }
+    if (take) {
+      best_abs_delta = s_placed[i].abs_delta;
+      focused_poi_idx = s_placed[i].idx;
+      focused_x = s_placed[i].x;
+      focused_y = s_placed[i].y;
+      focused_size = s_placed[i].size;
+      focused_is_dest = s_placed[i].is_dest;
     }
   }
   s_focused_poi_idx = focused_poi_idx;
@@ -739,8 +739,8 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   // Sort draw order: normal POIs (farthest-to-nearest) -> Parking -> Destination
   for (uint8_t i = 0; i + 1 < vis_count; i++) {
     for (uint8_t j = i + 1; j < vis_count; j++) {
-      const VisiblePoi *a = &placed[i];
-      const VisiblePoi *b = &placed[j];
+      const VisiblePoi *a = &s_placed[i];
+      const VisiblePoi *b = &s_placed[j];
       bool swap = false;
       if (a->is_dest != b->is_dest) {
         swap = a->is_dest;
@@ -750,9 +750,9 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
         swap = true;
       }
       if (swap) {
-        VisiblePoi tmp = placed[i];
-        placed[i] = placed[j];
-        placed[j] = tmp;
+        VisiblePoi tmp = s_placed[i];
+        s_placed[i] = s_placed[j];
+        s_placed[j] = tmp;
       }
     }
   }
@@ -764,9 +764,9 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
       uint8_t *fb_data = gbitmap_get_data(fb);
       uint16_t fb_stride = gbitmap_get_bytes_per_row(fb);
       for (uint8_t i = 0; i < vis_count; i++) {
-        if (placed[i].is_dest) continue;
+        if (s_placed[i].is_dest) continue;
         if (!s_atlas) continue;
-        const ClairvoyancePoi *poi = &st->pois[placed[i].idx];
+        const ClairvoyancePoi *poi = &st->pois[s_placed[i].idx];
         uint8_t draw_icon;
         if (poi->is_parking) {
           draw_icon = ICON_PARKING_CAR;
@@ -775,22 +775,22 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
               ? ICON_DEFAULT_LANDMARK
               : poi->icon_id;
         }
-        blit_icon_scaled(fb_data, fb_stride, draw_icon, placed[i].x, placed[i].y,
-                         placed[i].size, placed[i].opacity_pct);
+        blit_icon_scaled(fb_data, fb_stride, draw_icon, s_placed[i].x, s_placed[i].y,
+                         s_placed[i].size, s_placed[i].opacity_pct);
       }
       for (uint8_t i = 0; i < vis_count; i++) {
-        if (!placed[i].is_dest) continue;
-        const ClairvoyancePoi *poi = &st->pois[placed[i].idx];
+        if (!s_placed[i].is_dest) continue;
+        const ClairvoyancePoi *poi = &st->pois[s_placed[i].idx];
         if (poi->icon_id == ICON_QUEST_MARKER || !s_atlas) {
-          blit_bitmap_scaled(fb_data, fb_stride, s_quest_bmp, placed[i].x, placed[i].y,
-                             placed[i].size);
+          blit_bitmap_scaled(fb_data, fb_stride, s_quest_bmp, s_placed[i].x, s_placed[i].y,
+                             s_placed[i].size);
         } else {
-          int16_t icon_sz = placed[i].is_pinned ? 32 : placed[i].size;
-          int16_t small_sz = placed[i].is_pinned ? 20 : 24;
-          blit_icon_scaled(fb_data, fb_stride, poi->icon_id, placed[i].x, placed[i].y,
+          int16_t icon_sz = s_placed[i].is_pinned ? 32 : s_placed[i].size;
+          int16_t small_sz = s_placed[i].is_pinned ? 26 : 32;
+          blit_icon_scaled(fb_data, fb_stride, poi->icon_id, s_placed[i].x, s_placed[i].y,
                            icon_sz, 100);
           blit_bitmap_scaled(fb_data, fb_stride, s_quest_small_bmp,
-                             placed[i].x, placed[i].y - (icon_sz / 2) - 2, small_sz);
+                             s_placed[i].x, s_placed[i].y - (icon_sz / 2) - 4, small_sz);
         }
       }
       graphics_release_frame_buffer(ctx, fb);
@@ -845,9 +845,9 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     graphics_draw_text(ctx, toast_msg, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
                        GRect(8, EMERY_H - 32, EMERY_W - 16, 18),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-  } else if (s_pause_elapsed_ms > 0 && s_pause_elapsed_ms < PAUSE_HOLD_END_MS) {
+  } else if (s_custom_toast_ticks > 0 && s_custom_toast[0] != '\0') {
     graphics_context_set_text_color(ctx, accent_bronze);
-    graphics_draw_text(ctx, "Paused", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    graphics_draw_text(ctx, s_custom_toast, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
                        GRect(12, EMERY_H - 32, EMERY_W - 24, 18),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   } else if (s_range_badge_ticks > 0) {

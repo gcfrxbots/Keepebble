@@ -73,6 +73,8 @@ static void dispatch_next(void) {
     dict_write_uint16(iter, KEY_RANGE_M, head->arg);
   } else if (head->msg_type == MSG_W2P_SET_DEST) {
     dict_write_uint8(iter, KEY_POI_INDEX, (uint8_t)head->arg);
+  } else if (head->msg_type == MSG_W2P_SET_MAX_POIS) {
+    dict_write_uint8(iter, KEY_MAX_POIS, (uint8_t)head->arg);
   }
   s_in_flight = true;
   if (app_message_outbox_send() != APP_MSG_OK) {
@@ -111,6 +113,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       Tuple *range_t = dict_find(iter, KEY_RANGE_M);
       Tuple *tier_t = dict_find(iter, KEY_SPEED_TIER);
       Tuple *mode_t = dict_find(iter, KEY_HEADING_MODE);
+      Tuple *max_t = dict_find(iter, KEY_MAX_POIS);
       if (decl_t || range_t || tier_t || mode_t) {
         ClairvoyanceState *st = poi_store_get();
         poi_store_set_state(
@@ -119,9 +122,18 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
             tier_t ? (uint8_t)tuple_to_i32(tier_t) : st->speed_tier,
             mode_t ? (uint8_t)tuple_to_i32(mode_t) : st->heading_mode);
       }
+      if (max_t) {
+        poi_store_set_max_pois((uint8_t)tuple_to_i32(max_t));
+      }
+      Tuple *append_t = dict_find(iter, KEY_BATCH_APPEND);
+      bool is_append = append_t && tuple_to_i32(append_t) != 0;
       Tuple *batch_t = dict_find(iter, KEY_POI_BATCH);
       if (batch_t && batch_t->type == TUPLE_BYTE_ARRAY) {
-        poi_store_unpack_batch(batch_t->value->data, batch_t->length);
+        if (is_append) {
+          poi_store_append_batch(batch_t->value->data, batch_t->length);
+        } else {
+          poi_store_unpack_batch(batch_t->value->data, batch_t->length);
+        }
       }
       poi_store_set_status(STATUS_READY, "");
       if (s_data_cb) s_data_cb();
@@ -134,11 +146,15 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       Tuple *range_t = dict_find(iter, KEY_RANGE_M);
       Tuple *tier_t = dict_find(iter, KEY_SPEED_TIER);
       Tuple *mode_t = dict_find(iter, KEY_HEADING_MODE);
+      Tuple *max_t = dict_find(iter, KEY_MAX_POIS);
       poi_store_set_state(
           decl_t ? (int16_t)tuple_to_i32(decl_t) : st->declination_deg,
           range_t ? (uint16_t)tuple_to_i32(range_t) : st->range_m,
           tier_t ? (uint8_t)tuple_to_i32(tier_t) : st->speed_tier,
           mode_t ? (uint8_t)tuple_to_i32(mode_t) : st->heading_mode);
+      if (max_t) {
+        poi_store_set_max_pois((uint8_t)tuple_to_i32(max_t));
+      }
 
       Tuple *hdg_t = dict_find(iter, KEY_PHONE_HEADING);
       if (hdg_t) {
@@ -251,4 +267,12 @@ void comm_send_set_dest(uint8_t poi_index) {
 
 void comm_send_clear_dest(void) {
   enqueue_msg(MSG_W2P_CLEAR_DEST, 0, 3);
+}
+
+void comm_send_find_new(void) {
+  enqueue_msg(MSG_W2P_FIND_NEW, 0, 2);
+}
+
+void comm_send_set_max_pois(uint8_t max_pois) {
+  enqueue_msg(MSG_W2P_SET_MAX_POIS, max_pois, 3);
 }

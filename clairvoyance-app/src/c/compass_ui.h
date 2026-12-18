@@ -19,5 +19,5 @@ void compass_ui_set_dest_callbacks(ClairvoyanceDestConfirmCb confirm_cb,
 int16_t compass_ui_get_focused_poi_index(void);
 void compass_ui_start_dest_hold(uint8_t poi_idx, bool is_cancel);
 bool compass_ui_cancel_dest_hold(void);
-void compass_ui_toggle_pause(void);
+void compass_ui_show_toast(const char *msg);
 void compass_ui_draw(Layer *layer, GContext *ctx);

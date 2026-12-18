@@ -134,6 +134,8 @@ class ClairvoyanceModule(
     @Volatile
     private var sessionStartedAtMs = 0L
     @Volatile
+    private var autoExpandOnLaunch = false
+    @Volatile
     private var smoothedSpeedMps = 0f
     @Volatile
     private var activeSpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT
@@ -158,6 +160,7 @@ class ClairvoyanceModule(
     private var persistentSender: DefaultPebbleSender? = null
     private var fetchJob: Job? = null
     private var zoomDebounceJob: Job? = null
+    private val excludedPoiIds = LinkedHashSet<String>()
 
     private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
 
@@ -354,6 +357,8 @@ class ClairvoyanceModule(
         when (msgType) {
             ClairvoyanceProtocol.MSG_W2P_START -> startCompassSession()
             ClairvoyanceProtocol.MSG_W2P_REFRESH -> {
+                excludedPoiIds.clear()
+                autoExpandOnLaunch = false
                 val loc = getBestLastKnownLocation()
                 if (loc != null) {
                     handleLocationUpdate(loc, forceFetch = true)
@@ -363,9 +368,23 @@ class ClairvoyanceModule(
             }
             ClairvoyanceProtocol.MSG_W2P_STOP -> stopCompassSession()
             ClairvoyanceProtocol.MSG_W2P_SET_RANGE -> {
+                autoExpandOnLaunch = false
                 val requested = data.getUInt(ClairvoyanceProtocol.KEY_RANGE_M)?.toInt() ?: return
                 manualRangeMeters = if (requested <= 0) null else requested.coerceIn(100, 15_000)
                 applyRangeChange(effectiveRadiusMeters())
+            }
+            ClairvoyanceProtocol.MSG_W2P_FIND_NEW -> handleFindNewPois()
+            ClairvoyanceProtocol.MSG_W2P_SET_MAX_POIS -> {
+                val requestedMax = data.getUInt(ClairvoyanceProtocol.KEY_MAX_POIS)?.toInt() ?: return
+                val clamped = requestedMax.coerceIn(6, ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
+                val updated = prefs.update { it.copy(maxPois = clamped) }
+                _uiState.update { it.copy(settings = updated) }
+                val loc = getBestLastKnownLocation() ?: lastFetchLocation
+                if (clamped > cachedCandidates.size && loc != null) {
+                    handleLocationUpdate(loc, forceFetch = true)
+                } else {
+                    applyCurrentSelectionAndSend(locationOverride = loc)
+                }
             }
             ClairvoyanceProtocol.MSG_W2P_SET_DEST -> {
                 val idx = data.getUInt(ClairvoyanceProtocol.KEY_POI_INDEX)?.toInt() ?: return
@@ -416,6 +435,8 @@ class ClairvoyanceModule(
 
         watchOpen = true
         sessionStartedAtMs = now
+        autoExpandOnLaunch = true
+        excludedPoiIds.clear()
         val st = enforceTwoMinuteParkingClearIfElapsed()
         val hasPerm = checkLocationPermission()
         _uiState.update {
@@ -467,6 +488,8 @@ class ClairvoyanceModule(
     private fun stopCompassSession() {
         watchOpen = false
         sessionStartedAtMs = 0L
+        autoExpandOnLaunch = false
+        excludedPoiIds.clear()
         manualRangeMeters = null
         lastFetchedRadiusMeters = 0
         zoomDebounceJob?.cancel()
@@ -588,6 +611,7 @@ class ClairvoyanceModule(
             priorityOrder = settings.resolvedPriorityOrder(),
             destination = destPoi,
             parking = parkingPoi,
+            excludedIds = excludedPoiIds,
         )
         selectedPois = chosen
         _uiState.update {
@@ -780,6 +804,60 @@ class ClairvoyanceModule(
         }
     }
 
+    private suspend fun handleFindNewPois() {
+        val loc = getBestLastKnownLocation() ?: lastFetchLocation ?: return
+        val radius = effectiveRadiusMeters()
+        val decl = headingTracker.updateDeclination(loc.latitude, loc.longitude, loc.altitude)
+        val settings = prefs.load()
+
+        for (poi in lastSentPois + selectedPois) {
+            if (!poi.isDestination && !poi.isParking && poi.id.isNotBlank()) {
+                excludedPoiIds.add(poi.id)
+            }
+        }
+
+        val unseenCount = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
+            .count { !it.isDestination && !it.isParking && it.id !in excludedPoiIds && it.distanceMeters <= radius }
+
+        if (unseenCount < 5) {
+            val apiKey = credentialStore.getGoogleMapsApiKey()
+            val extraRes = if (!apiKey.isNullOrBlank()) {
+                placesClient.searchNearbyGoogleMapsRich(
+                    apiKey = apiKey,
+                    lat = loc.latitude,
+                    lon = loc.longitude,
+                    radiusMeters = radius,
+                    maxPois = maxOf(settings.maxPois, 40),
+                    priorityOrder = settings.resolvedPriorityOrder(),
+                )
+            } else if (settings.useOsmFallback) {
+                placesClient.searchNearbyOsmOverpass(
+                    lat = loc.latitude,
+                    lon = loc.longitude,
+                    radiusMeters = radius,
+                    limit = 160,
+                )
+            } else {
+                null
+            }
+            extraRes?.onSuccess { fresh ->
+                val relFresh = ClairvoyanceProtocol.recalculateRelative(fresh, loc.latitude, loc.longitude)
+                val relExisting = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
+                    .filter { it.distanceMeters <= 15_000 }
+                cachedCandidates = (relFresh + relExisting)
+                    .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
+                    .take(200)
+            }
+        }
+
+        val remainingUnseen = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
+            .count { !it.isDestination && !it.isParking && it.id !in excludedPoiIds && it.distanceMeters <= radius }
+        if (remainingUnseen == 0) {
+            excludedPoiIds.clear()
+        }
+        applyCurrentSelectionAndSend(locationOverride = loc, declOverride = decl)
+    }
+
     private suspend fun fetchAndDispatchPois(
         location: Location,
         decl: Int,
@@ -787,114 +865,141 @@ class ClairvoyanceModule(
         settings: ClairvoyanceSettings,
         radiusOverride: Int? = null,
     ) {
-        val radius = radiusOverride ?: effectiveRadiusMeters()
+        var radius = radiusOverride ?: effectiveRadiusMeters()
         val apiKey = credentialStore.getGoogleMapsApiKey()
-        var result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
-        var sourceLabel: String
+        var expandAttempts = 0
 
-        if (!apiKey.isNullOrBlank()) {
-            sourceLabel = "Google Maps"
-            result = placesClient.searchNearbyGoogleMapsRich(
-                apiKey = apiKey,
-                lat = location.latitude,
-                lon = location.longitude,
-                radiusMeters = radius,
-                maxPois = settings.maxPois,
-                priorityOrder = settings.resolvedPriorityOrder(),
-            )
-            if (result.isFailure && settings.useOsmFallback) {
-                Log.w(TAG, "Google Maps failed (${result.exceptionOrNull()?.message}); falling back to OpenStreetMap")
-                val osmRes = placesClient.searchNearbyOpenStreetMap(
+        while (true) {
+            var result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
+            var sourceLabel: String
+
+            if (!apiKey.isNullOrBlank()) {
+                sourceLabel = "Google Maps"
+                result = placesClient.searchNearbyGoogleMapsRich(
+                    apiKey = apiKey,
                     lat = location.latitude,
                     lon = location.longitude,
                     radiusMeters = radius,
-                    limit = 100,
+                    maxPois = settings.maxPois,
+                    priorityOrder = settings.resolvedPriorityOrder(),
                 )
-                if (osmRes.isSuccess) {
-                    result = osmRes
-                    sourceLabel = "OpenStreetMap (fallback)"
+                if (result.isFailure && settings.useOsmFallback) {
+                    Log.w(TAG, "Google Maps failed (${result.exceptionOrNull()?.message}); falling back to OpenStreetMap")
+                    val osmRes = placesClient.searchNearbyOpenStreetMap(
+                        lat = location.latitude,
+                        lon = location.longitude,
+                        radiusMeters = radius,
+                        limit = 160,
+                    )
+                    if (osmRes.isSuccess) {
+                        result = osmRes
+                        sourceLabel = "OpenStreetMap (fallback)"
+                    }
                 }
-            }
-        } else if (settings.useOsmFallback) {
-            sourceLabel = "OpenStreetMap"
-            result = placesClient.searchNearbyOpenStreetMap(
-                lat = location.latitude,
-                lon = location.longitude,
-                radiusMeters = radius,
-                limit = 100,
-            )
-        } else {
-            sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
-            _uiState.update {
-                it.copy(
-                    lastFetchSource = "API Key required",
-                    lastError = "Add a Google Maps API Key or enable OpenStreetMap fallback",
+            } else if (settings.useOsmFallback) {
+                sourceLabel = "OpenStreetMap"
+                result = placesClient.searchNearbyOpenStreetMap(
+                    lat = location.latitude,
+                    lon = location.longitude,
+                    radiusMeters = radius,
+                    limit = 160,
                 )
-            }
-            return
-        }
-
-        result.onSuccess { candidates ->
-            lastFetchedRadiusMeters = radius
-            // Merge new places with existing nearby cached places so wide zoom retains close places too
-            val existingRel = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, location.latitude, location.longitude)
-                .filter { it.distanceMeters <= 15_000 }
-            val newRel = ClairvoyanceProtocol.recalculateRelative(candidates, location.latitude, location.longitude)
-            val relativeCandidates = (newRel + existingRel)
-                .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
-                .take(120)
-            cachedCandidates = relativeCandidates
-            val destPoi = buildDestinationPoi(location.latitude, location.longitude)
-            val parkingPoi = buildParkingPoi(location.latitude, location.longitude)
-            val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
-                candidates = relativeCandidates,
-                maxPois = settings.maxPois,
-                rangeMeters = radius,
-                priorityOrder = settings.resolvedPriorityOrder(),
-                destination = destPoi,
-                parking = parkingPoi,
-            )
-            selectedPois = chosen
-
-            _uiState.update {
-                it.copy(
-                    declinationDeg = decl,
-                    currentSpeedTier = tier,
-                    searchRadiusMeters = radius,
-                    activeDestinationName = activeDestination?.name,
-                    visiblePois = chosen,
-                    lastFetchSource = "$sourceLabel (${ClairvoyanceProtocol.formatDistanceImperial(radius)})",
-                    lastError = null,
-                )
+            } else {
+                autoExpandOnLaunch = false
+                sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
+                _uiState.update {
+                    it.copy(
+                        lastFetchSource = "API Key required",
+                        lastError = "Add a Google Maps API Key or enable OpenStreetMap fallback",
+                    )
+                }
+                return
             }
 
-            if (watchOpen) {
-                sendStateAndPoisToWatch(
-                    declinationDeg = decl,
+            if (result.isSuccess) {
+                val candidates = result.getOrThrow()
+                lastFetchedRadiusMeters = radius
+                val existingRel = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, location.latitude, location.longitude)
+                    .filter { it.distanceMeters <= 15_000 }
+                val newRel = ClairvoyanceProtocol.recalculateRelative(candidates, location.latitude, location.longitude)
+                val relativeCandidates = (newRel + existingRel)
+                    .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
+                    .take(200)
+                cachedCandidates = relativeCandidates
+                val destPoi = buildDestinationPoi(location.latitude, location.longitude)
+                val parkingPoi = buildParkingPoi(location.latitude, location.longitude)
+                val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
+                    candidates = relativeCandidates,
+                    maxPois = settings.maxPois,
                     rangeMeters = radius,
-                    tier = tier,
-                    headingMode = settings.headingMode.toUByte(),
-                    pois = chosen,
+                    priorityOrder = settings.resolvedPriorityOrder(),
+                    destination = destPoi,
+                    parking = parkingPoi,
+                    excludedIds = excludedPoiIds,
                 )
-                if (chosen.isEmpty()) {
-                    sendStatus(ClairvoyanceProtocol.STATUS_READY, "No places in range")
+
+                val shouldContinueExpand = autoExpandOnLaunch &&
+                    radius < AUTO_EXPAND_STEPS.last() &&
+                    expandAttempts < 4 &&
+                    ((expandAttempts == 0 && chosen.size < 5) || (expandAttempts > 0 && chosen.size <= 5))
+                if (shouldContinueExpand) {
+                    val nextRadius = AUTO_EXPAND_STEPS.firstOrNull { it > radius }
+                    if (nextRadius != null) {
+                        manualRangeMeters = nextRadius
+                        radius = nextRadius
+                        expandAttempts++
+                        delay(150L)
+                        continue
+                    }
                 }
-            }
-        }.onFailure { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "Nearby POI fetch failed via $sourceLabel", err)
-            _uiState.update {
-                it.copy(
-                    lastFetchSource = "$sourceLabel failed",
-                    lastError = err.message ?: "Map lookup failed",
-                )
-            }
-            if (watchOpen) {
-                if (cachedCandidates.isNotEmpty() || activeDestination != null || settings.hasSavedParking) {
-                    applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
-                } else {
-                    sendStatus(ClairvoyanceProtocol.STATUS_ERROR, formatShortWatchError(err))
+
+                autoExpandOnLaunch = false
+                selectedPois = chosen
+
+                _uiState.update {
+                    it.copy(
+                        declinationDeg = decl,
+                        currentSpeedTier = tier,
+                        searchRadiusMeters = radius,
+                        activeDestinationName = activeDestination?.name,
+                        visiblePois = chosen,
+                        lastFetchSource = "$sourceLabel (${ClairvoyanceProtocol.formatDistanceImperial(radius)})",
+                        lastError = null,
+                    )
                 }
+
+                if (watchOpen) {
+                    sendStateAndPoisToWatch(
+                        declinationDeg = decl,
+                        rangeMeters = radius,
+                        tier = tier,
+                        headingMode = settings.headingMode.toUByte(),
+                        pois = chosen,
+                    )
+                    if (chosen.isEmpty()) {
+                        sendStatus(ClairvoyanceProtocol.STATUS_READY, "No places in range")
+                    }
+                }
+                return
+            } else {
+                autoExpandOnLaunch = false
+                val err = result.exceptionOrNull() ?: java.io.IOException("Map lookup failed")
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Nearby POI fetch failed via $sourceLabel", err)
+                _uiState.update {
+                    it.copy(
+                        lastFetchSource = "$sourceLabel failed",
+                        lastError = err.message ?: "Map lookup failed",
+                    )
+                }
+                if (watchOpen) {
+                    if (cachedCandidates.isNotEmpty() || activeDestination != null || settings.hasSavedParking) {
+                        applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
+                    } else {
+                        sendStatus(ClairvoyanceProtocol.STATUS_ERROR, formatShortWatchError(err))
+                    }
+                }
+                return
             }
         }
     }
@@ -968,17 +1073,25 @@ class ClairvoyanceModule(
         headingMode: UByte,
         pois: List<ClairvoyanceProtocol.NearbyPoi>,
     ) {
+        val currentMaxPois = prefs.load().maxPois.coerceIn(6, ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
         lastSentPois = pois.take(ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
-        val batchBytes = ClairvoyanceProtocol.packPoiBatch(lastSentPois)
-        val dict: PebbleDictionary = mapOf(
-            ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_POI_BATCH),
-            ClairvoyanceProtocol.KEY_DECLINATION to PebbleDictionaryItem.Int16(declinationDeg.toShort()),
-            ClairvoyanceProtocol.KEY_RANGE_M to PebbleDictionaryItem.UInt16(rangeMeters.coerceIn(50, 65535).toUShort()),
-            ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(tier.code),
-            ClairvoyanceProtocol.KEY_HEADING_MODE to PebbleDictionaryItem.UInt8(headingMode),
-            ClairvoyanceProtocol.KEY_POI_BATCH to PebbleDictionaryItem.Bytes(batchBytes),
-        )
-        sendDictionary(dict)
+        val chunks = ClairvoyanceProtocol.packPoiBatches(lastSentPois, maxBytesPerChunk = ClairvoyanceProtocol.MAX_BATCH_BYTES)
+        for ((idx, chunkBytes) in chunks.withIndex()) {
+            val dict: PebbleDictionary = mapOf(
+                ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_POI_BATCH),
+                ClairvoyanceProtocol.KEY_DECLINATION to PebbleDictionaryItem.Int16(declinationDeg.toShort()),
+                ClairvoyanceProtocol.KEY_RANGE_M to PebbleDictionaryItem.UInt16(rangeMeters.coerceIn(50, 65535).toUShort()),
+                ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(tier.code),
+                ClairvoyanceProtocol.KEY_HEADING_MODE to PebbleDictionaryItem.UInt8(headingMode),
+                ClairvoyanceProtocol.KEY_MAX_POIS to PebbleDictionaryItem.UInt8(currentMaxPois.toUByte()),
+                ClairvoyanceProtocol.KEY_BATCH_APPEND to PebbleDictionaryItem.UInt8(if (idx == 0) 0u else 1u),
+                ClairvoyanceProtocol.KEY_POI_BATCH to PebbleDictionaryItem.Bytes(chunkBytes),
+            )
+            sendDictionary(dict)
+            if (idx + 1 < chunks.size) {
+                delay(40L)
+            }
+        }
     }
 
     private suspend fun sendPhoneHeadingIfNeeded(headingDeg: Int) {
@@ -1059,5 +1172,6 @@ class ClairvoyanceModule(
     companion object {
         const val MODULE_ID = "clairvoyance"
         private const val TAG = "ClairvoyanceModule"
+        private val AUTO_EXPAND_STEPS = intArrayOf(500, 1600, 3200, 6400, 12000)
     }
 }

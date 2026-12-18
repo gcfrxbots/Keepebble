@@ -8,6 +8,7 @@ void poi_store_init(void) {
   s_state.range_m = 500;
   s_state.speed_tier = 0;
   s_state.heading_mode = HEADING_WATCH;
+  s_state.max_pois = 24;
   s_state.status_code = STATUS_SEARCHING;
   strncpy(s_state.status_text, "Scanning nearby...", sizeof(s_state.status_text) - 1);
 }
@@ -16,15 +17,13 @@ ClairvoyanceState *poi_store_get(void) {
   return &s_state;
 }
 
-void poi_store_unpack_batch(const uint8_t *data, uint16_t len) {
+static void unpack_records_into(const uint8_t *data, uint16_t len, uint8_t start_idx) {
   if (!data || len < 1) return;
 
   uint8_t count = data[0];
-  if (count > MAX_POIS) count = MAX_POIS;
-
   uint16_t pos = 1;
-  uint8_t parsed = 0;
-  for (uint8_t i = 0; i < count; i++) {
+  uint8_t parsed = start_idx;
+  for (uint8_t i = 0; i < count && parsed < MAX_POIS; i++) {
     if (pos + 7 > len) break;
     uint16_t bearing = (uint16_t)data[pos] | ((uint16_t)data[pos + 1] << 8);
     uint16_t dist = (uint16_t)data[pos + 2] | ((uint16_t)data[pos + 3] << 8);
@@ -62,6 +61,23 @@ void poi_store_unpack_batch(const uint8_t *data, uint16_t len) {
     parsed++;
   }
   s_state.poi_count = parsed;
+}
+
+void poi_store_unpack_batch(const uint8_t *data, uint16_t len) {
+  if (!data || len < 1) return;
+  s_state.poi_count = 0;
+  unpack_records_into(data, len, 0);
+}
+
+void poi_store_append_batch(const uint8_t *data, uint16_t len) {
+  if (!data || len < 1) return;
+  unpack_records_into(data, len, s_state.poi_count);
+}
+
+void poi_store_set_max_pois(uint8_t max_pois) {
+  if (max_pois < 6) max_pois = 6;
+  if (max_pois > MAX_POIS) max_pois = MAX_POIS;
+  s_state.max_pois = max_pois;
 }
 
 void poi_store_set_state(int16_t declination_deg, uint16_t range_m,

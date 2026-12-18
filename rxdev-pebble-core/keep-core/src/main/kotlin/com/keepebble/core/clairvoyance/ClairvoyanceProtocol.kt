@@ -30,6 +30,7 @@ object ClairvoyanceProtocol {
     const val KEY_TEXT: UInt = 9u
     const val KEY_MAX_POIS: UInt = 10u
     const val KEY_POI_INDEX: UInt = 11u
+    const val KEY_BATCH_APPEND: UInt = 12u
 
     // Watch -> Phone opcodes
     const val MSG_W2P_START: UByte = 1u
@@ -38,6 +39,8 @@ object ClairvoyanceProtocol {
     const val MSG_W2P_SET_RANGE: UByte = 4u
     const val MSG_W2P_SET_DEST: UByte = 5u
     const val MSG_W2P_CLEAR_DEST: UByte = 6u
+    const val MSG_W2P_FIND_NEW: UByte = 7u
+    const val MSG_W2P_SET_MAX_POIS: UByte = 8u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_POI_BATCH: UByte = 10u
@@ -64,9 +67,9 @@ object ClairvoyanceProtocol {
     const val POI_FLAG_PARKING = 0x40
     const val PARKING_POI_ID = "saved_parking_location"
 
-    const val MAX_POIS_PROTOCOL = 36
+    const val MAX_POIS_PROTOCOL = 64
     const val MAX_POI_NAME_BYTES = 36
-    const val MAX_BATCH_BYTES = 1280
+    const val MAX_BATCH_BYTES = 1024
 
     enum class PoiCategory(
         val id: String,
@@ -252,6 +255,7 @@ object ClairvoyanceProtocol {
         priorityOrder: List<PoiCategory> = PoiCategory.DEFAULT_ORDER,
         destination: NearbyPoi? = null,
         parking: NearbyPoi? = null,
+        excludedIds: Set<String> = emptySet(),
     ): List<NearbyPoi> {
         val cap = maxPois.coerceIn(0, MAX_POIS_PROTOCOL)
         if (cap == 0) return emptyList()
@@ -307,6 +311,7 @@ object ClairvoyanceProtocol {
         val normalized = candidates
             .asSequence()
             .filter { !it.isDestination && !it.isParking }
+            .filter { cand -> excludedIds.isEmpty() || cand.id !in excludedIds }
             .filter { cand ->
                 if (destEntry == null) return@filter true
                 if (cand.id.isNotBlank() && cand.id == destEntry.id) return@filter false
@@ -419,7 +424,49 @@ object ClairvoyanceProtocol {
     }
 
     /**
-     * Packs up to 36 POIs cleanly into a compact binary AppMessage byte array:
+     * Packs up to 64 POIs cleanly into one or more binary AppMessage byte-array chunks
+     * (each at most [maxBytesPerChunk] bytes). Always returns at least 1 chunk (`[0]` when empty).
+     */
+    fun packPoiBatches(
+        pois: List<NearbyPoi>,
+        maxBytesPerChunk: Int = MAX_BATCH_BYTES,
+    ): List<ByteArray> {
+        val capped = pois.take(MAX_POIS_PROTOCOL)
+        if (capped.isEmpty()) {
+            return listOf(byteArrayOf(0))
+        }
+        val chunks = ArrayList<ByteArray>()
+        val records = ArrayList<ByteArray>(capped.size)
+        var usedBytes = 1
+
+        fun flushChunk() {
+            if (records.isEmpty()) return
+            val out = ByteArrayOutputStream(usedBytes)
+            out.write(records.size and 0xFF)
+            for (rec in records) {
+                out.write(rec)
+            }
+            chunks.add(out.toByteArray())
+            records.clear()
+            usedBytes = 1
+        }
+
+        for (poi in capped) {
+            val rec = encodePoiRecord(poi)
+            if (usedBytes + rec.size > maxBytesPerChunk && records.isNotEmpty()) {
+                flushChunk()
+            }
+            if (1 + rec.size <= maxBytesPerChunk) {
+                records.add(rec)
+                usedBytes += rec.size
+            }
+        }
+        flushChunk()
+        return if (chunks.isEmpty()) listOf(byteArrayOf(0)) else chunks
+    }
+
+    /**
+     * Packs up to 64 POIs cleanly into a compact binary AppMessage byte array:
      * `[count:uint8]`, then `[bearing:uint16LE, distM:uint16LE, iconId:uint8, meta:uint8, nameLen:uint8, utf8...]`.
      * `meta`: bit 7 = destination flag (`0x80`), bit 6 = parking flag (`0x40`), lower 4 bits = priorityRank (`0..6`).
      */
@@ -429,39 +476,10 @@ object ClairvoyanceProtocol {
         var usedBytes = 1
 
         for (poi in capped) {
-            val defaultLabel = when {
-                poi.isParking -> "Parked Car"
-                poi.isDestination -> "Destination"
-                else -> "Unknown"
-            }
-            val cleanName = truncateUtf8(poi.name.trim().ifEmpty { defaultLabel }, MAX_POI_NAME_BYTES)
-            val nameBytes = cleanName.toByteArray(Charsets.UTF_8)
-            val recordLen = 7 + nameBytes.size
-            if (usedBytes + recordLen > maxBytes) break
-
-            val bearing = poi.bearingDeg.mod(360)
-            val dist = poi.distanceMeters.coerceIn(0, 65535)
-            val iconId = when {
-                poi.isParking -> ICON_PARKING_CAR
-                poi.isDestination -> if (poi.iconId == ICON_PARKING_CAR || poi.iconId !in 0..63) ICON_QUEST_MARKER else poi.iconId
-                poi.iconId == ICON_QUEST_MARKER || poi.iconId == ICON_PARKING_CAR -> ICON_DEFAULT_LANDMARK
-                else -> poi.iconId.coerceIn(2, 63)
-            }
-            val meta = (poi.priorityRank.coerceIn(0, 15)) or
-                (if (poi.isDestination) POI_FLAG_DESTINATION else 0) or
-                (if (poi.isParking) POI_FLAG_PARKING else 0)
-
-            val rec = ByteArray(recordLen)
-            rec[0] = (bearing and 0xFF).toByte()
-            rec[1] = ((bearing ushr 8) and 0xFF).toByte()
-            rec[2] = (dist and 0xFF).toByte()
-            rec[3] = ((dist ushr 8) and 0xFF).toByte()
-            rec[4] = (iconId and 0xFF).toByte()
-            rec[5] = (meta and 0xFF).toByte()
-            rec[6] = (nameBytes.size and 0xFF).toByte()
-            System.arraycopy(nameBytes, 0, rec, 7, nameBytes.size)
+            val rec = encodePoiRecord(poi)
+            if (usedBytes + rec.size > maxBytes) break
             records.add(rec)
-            usedBytes += recordLen
+            usedBytes += rec.size
         }
 
         val out = ByteArrayOutputStream(usedBytes)
@@ -470,6 +488,40 @@ object ClairvoyanceProtocol {
             out.write(rec)
         }
         return out.toByteArray()
+    }
+
+    private fun encodePoiRecord(poi: NearbyPoi): ByteArray {
+        val defaultLabel = when {
+            poi.isParking -> "Parked Car"
+            poi.isDestination -> "Destination"
+            else -> "Unknown"
+        }
+        val cleanName = truncateUtf8(poi.name.trim().ifEmpty { defaultLabel }, MAX_POI_NAME_BYTES)
+        val nameBytes = cleanName.toByteArray(Charsets.UTF_8)
+        val recordLen = 7 + nameBytes.size
+
+        val bearing = poi.bearingDeg.mod(360)
+        val dist = poi.distanceMeters.coerceIn(0, 65535)
+        val iconId = when {
+            poi.isParking -> ICON_PARKING_CAR
+            poi.isDestination -> if (poi.iconId == ICON_PARKING_CAR || poi.iconId !in 0..63) ICON_QUEST_MARKER else poi.iconId
+            poi.iconId == ICON_QUEST_MARKER || poi.iconId == ICON_PARKING_CAR -> ICON_DEFAULT_LANDMARK
+            else -> poi.iconId.coerceIn(2, 63)
+        }
+        val meta = (poi.priorityRank.coerceIn(0, 15)) or
+            (if (poi.isDestination) POI_FLAG_DESTINATION else 0) or
+            (if (poi.isParking) POI_FLAG_PARKING else 0)
+
+        val rec = ByteArray(recordLen)
+        rec[0] = (bearing and 0xFF).toByte()
+        rec[1] = ((bearing ushr 8) and 0xFF).toByte()
+        rec[2] = (dist and 0xFF).toByte()
+        rec[3] = ((dist ushr 8) and 0xFF).toByte()
+        rec[4] = (iconId and 0xFF).toByte()
+        rec[5] = (meta and 0xFF).toByte()
+        rec[6] = (nameBytes.size and 0xFF).toByte()
+        System.arraycopy(nameBytes, 0, rec, 7, nameBytes.size)
+        return rec
     }
 
     fun unpackPoiBatch(bytes: ByteArray): List<NearbyPoi> {

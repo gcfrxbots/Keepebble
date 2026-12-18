@@ -623,7 +623,7 @@ private fun RxDevPebbleCoreApp(
                     clairvoyanceModule.updateSettings { it.copy(headingMode = mode) }
                 },
                 onMaxPoisChange = { count ->
-                    clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(6, 36)) }
+                    clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(6, 64)) }
                 },
                 onToggleOsmFallback = { useOsm ->
                     clairvoyanceModule.updateSettings { it.copy(useOsmFallback = useOsm) }
@@ -2994,8 +2994,8 @@ private fun ClairvoyanceScreen(
                             value = maxPoisSlider,
                             onValueChange = { maxPoisSlider = it },
                             onValueChangeFinished = { onMaxPoisChange(maxPoisSlider.roundToInt()) },
-                            valueRange = 6f..36f,
-                            steps = 29,
+                            valueRange = 6f..64f,
+                            steps = 57,
                             colors = SliderDefaults.colors(
                                 thumbColor = RxRedBright,
                                 activeTrackColor = RxRed,

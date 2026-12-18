@@ -1,5 +1,6 @@
 #include <pebble.h>
 #include "comm.h"
+#include "compass_menu.h"
 #include "compass_ui.h"
 #include "poi_store.h"
 #include "protocol.h"
@@ -102,6 +103,21 @@ static void on_dest_canceled_cb(void) {
   comm_send_clear_dest();
 }
 
+static void on_menu_find_new_cb(void) {
+  compass_ui_show_toast("Finding new POIs...");
+  comm_send_find_new();
+}
+
+static void on_menu_refresh_cb(void) {
+  compass_ui_show_toast("Refreshing map...");
+  comm_send_refresh();
+}
+
+static void on_menu_max_pois_cb(uint8_t new_max) {
+  poi_store_set_max_pois(new_max);
+  comm_send_set_max_pois(new_max);
+}
+
 static void select_down_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
@@ -128,10 +144,7 @@ static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
   int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
   if (elapsed_ms < 450) {
     trigger_soft_tick_vibe();
-    compass_ui_toggle_pause();
-    if (poi_store_get()->poi_count == 0) {
-      comm_send_refresh();
-    }
+    compass_menu_show(on_menu_find_new_cb, on_menu_refresh_cb, on_menu_max_pois_cb);
   }
 }
 
@@ -220,6 +233,7 @@ static void init(void) {
 static void deinit(void) {
   light_enable(false);
   compass_service_unsubscribe();
+  compass_menu_deinit();
   comm_send_stop();
   comm_deinit();
   if (s_window) {

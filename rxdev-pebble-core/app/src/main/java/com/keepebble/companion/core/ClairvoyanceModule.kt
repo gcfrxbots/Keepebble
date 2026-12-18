@@ -419,6 +419,7 @@ class ClairvoyanceModule(
                 }
             }
             ClairvoyanceProtocol.MSG_W2P_CLEAR_DEST -> clearDestination(exitMaps = true)
+            ClairvoyanceProtocol.MSG_W2P_SAVE_PARKING -> saveCurrentLocationAsParking()
         }
     }
 

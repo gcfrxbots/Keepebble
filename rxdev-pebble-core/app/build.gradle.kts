@@ -16,8 +16,8 @@ android {
         applicationId = "com.keepebble.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.10.1"
+        versionCode = 15
+        versionName = "1.10.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

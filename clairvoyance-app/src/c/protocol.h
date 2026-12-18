@@ -26,6 +26,7 @@
 #define MSG_W2P_CLEAR_DEST   6
 #define MSG_W2P_FIND_NEW     7
 #define MSG_W2P_SET_MAX_POIS 8
+#define MSG_W2P_SAVE_PARKING 9
 
 // Phone -> Watch opcodes
 #define MSG_P2W_POI_BATCH 10

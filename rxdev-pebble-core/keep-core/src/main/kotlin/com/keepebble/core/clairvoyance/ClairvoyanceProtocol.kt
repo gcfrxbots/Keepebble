@@ -41,6 +41,7 @@ object ClairvoyanceProtocol {
     const val MSG_W2P_CLEAR_DEST: UByte = 6u
     const val MSG_W2P_FIND_NEW: UByte = 7u
     const val MSG_W2P_SET_MAX_POIS: UByte = 8u
+    const val MSG_W2P_SAVE_PARKING: UByte = 9u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_POI_BATCH: UByte = 10u

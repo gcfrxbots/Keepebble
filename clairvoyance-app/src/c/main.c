@@ -113,6 +113,11 @@ static void on_menu_refresh_cb(void) {
   comm_send_refresh();
 }
 
+static void on_menu_save_parking_cb(void) {
+  compass_ui_show_toast("Saving parking...");
+  comm_send_save_parking();
+}
+
 static void on_menu_max_pois_cb(uint8_t new_max) {
   poi_store_set_max_pois(new_max);
   comm_send_set_max_pois(new_max);
@@ -144,7 +149,8 @@ static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
   int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
   if (elapsed_ms < 450) {
     trigger_soft_tick_vibe();
-    compass_menu_show(on_menu_find_new_cb, on_menu_refresh_cb, on_menu_max_pois_cb);
+    compass_menu_show(on_menu_find_new_cb, on_menu_refresh_cb,
+                      on_menu_save_parking_cb, on_menu_max_pois_cb);
   }
 }
 

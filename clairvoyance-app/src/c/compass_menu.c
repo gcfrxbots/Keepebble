@@ -6,7 +6,7 @@
 
 #define EMERY_W 200
 #define EMERY_H 228
-#define NUM_ITEMS 3
+#define NUM_ITEMS 4
 
 static const uint8_t k_max_poi_steps[] = {
   6, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64
@@ -17,6 +17,7 @@ static Window *s_menu_win = NULL;
 static Layer *s_menu_layer = NULL;
 static CompassMenuFindNewCb s_find_new_cb = NULL;
 static CompassMenuRefreshCb s_refresh_cb = NULL;
+static CompassMenuSaveParkingCb s_save_parking_cb = NULL;
 static CompassMenuMaxPoisCb s_max_pois_cb = NULL;
 
 static int s_selected_idx = 0;
@@ -65,22 +66,33 @@ static void draw_row_icon(GContext *ctx, int row_idx, int16_t cx, int16_t cy,
     // 4-point compass star + cute sparkle dots ("Find New POIs")
     graphics_context_set_stroke_color(ctx, fg);
     graphics_context_set_stroke_width(ctx, 2);
-    graphics_draw_line(ctx, GPoint(cx, cy - 8), GPoint(cx, cy + 8));
-    graphics_draw_line(ctx, GPoint(cx - 8, cy), GPoint(cx + 8, cy));
+    graphics_draw_line(ctx, GPoint(cx, cy - 7), GPoint(cx, cy + 7));
+    graphics_draw_line(ctx, GPoint(cx - 7, cy), GPoint(cx + 7, cy));
     draw_diamond(ctx, cx, cy, 4, accent);
     graphics_context_set_fill_color(ctx, fg);
-    graphics_fill_rect(ctx, GRect(cx + 5, cy - 7, 2, 2), 0, GCornerNone);
-    graphics_fill_rect(ctx, GRect(cx - 7, cy + 5, 2, 2), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx + 4, cy - 6, 2, 2), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 6, cy + 4, 2, 2), 0, GCornerNone);
   } else if (row_idx == 1) {
     // Circular refresh emblem ("Refresh")
     graphics_context_set_stroke_color(ctx, fg);
     graphics_context_set_stroke_width(ctx, 2);
     graphics_draw_circle(ctx, GPoint(cx, cy), 6);
     graphics_context_set_fill_color(ctx, accent);
-    graphics_fill_rect(ctx, GRect(cx + 3, cy - 7, 5, 4), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx + 3, cy - 6, 5, 4), 0, GCornerNone);
     graphics_context_set_fill_color(ctx, fg);
-    graphics_fill_rect(ctx, GRect(cx + 4, cy - 8, 3, 3), 0, GCornerNone);
-    graphics_fill_rect(ctx, GRect(cx - 7, cy + 4, 3, 3), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx + 3, cy - 7, 3, 3), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 6, cy + 4, 3, 3), 0, GCornerNone);
+  } else if (row_idx == 2) {
+    // Cute mini car icon ("Save Parking")
+    graphics_context_set_fill_color(ctx, accent);
+    graphics_fill_rect(ctx, GRect(cx - 5, cy - 6, 10, 5), 2, GCornersTop);
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, GRect(cx - 3, cy - 4, 6, 2), 0, GCornerNone);
+    graphics_context_set_fill_color(ctx, fg);
+    graphics_fill_rect(ctx, GRect(cx - 8, cy - 1, 16, 6), 2, GCornersAll);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_circle(ctx, GPoint(cx - 4, cy + 5), 2);
+    graphics_fill_circle(ctx, GPoint(cx + 4, cy + 5), 2);
   } else {
     // Three clustered Skyrim diamond pins ("Max POIs")
     draw_diamond(ctx, cx - 5, cy + 3, 4, fg);
@@ -102,27 +114,29 @@ static void menu_draw(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, bg);
   graphics_fill_rect(ctx, GRect(0, 0, EMERY_W, EMERY_H), 0, GCornerNone);
 
-  // Cute Skyrim-esque top banner
+  // Cute Skyrim-esque compact top banner
   graphics_context_set_fill_color(ctx, slate);
-  graphics_fill_rect(ctx, GRect(0, 0, EMERY_W, 38), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(0, 0, EMERY_W, 33), 0, GCornerNone);
   graphics_context_set_fill_color(ctx, gold);
-  graphics_fill_rect(ctx, GRect(0, 36, EMERY_W, 3), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(0, 31, EMERY_W, 3), 0, GCornerNone);
 
-  draw_diamond(ctx, 26, 19, 5, gold);
-  draw_diamond(ctx, EMERY_W - 26, 19, 5, gold);
+  draw_diamond(ctx, 26, 16, 4, gold);
+  draw_diamond(ctx, EMERY_W - 26, 16, 4, gold);
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, "COMPASS", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(34, 4, EMERY_W - 68, 28),
+  graphics_draw_text(ctx, "COMPASS", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                     GRect(34, 4, EMERY_W - 68, 22),
                      GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
   static const char *titles[NUM_ITEMS] = {
     "Find New POIs",
     "Refresh",
+    "Save Parking",
     "Max POIs",
   };
   static const char *subtitles[NUM_ITEMS] = {
     "New unseen places",
     "Reload nearby map",
+    "Mark car right here",
     "Icon limit (6-64)",
   };
 
@@ -130,46 +144,46 @@ static void menu_draw(Layer *layer, GContext *ctx) {
 
   for (int i = 0; i < NUM_ITEMS; i++) {
     int16_t x = 10;
-    int16_t y = (int16_t)(47 + i * 54);
+    int16_t y = (int16_t)(40 + i * 44);
     int16_t w = EMERY_W - 20;
-    int16_t h = 46;
+    int16_t h = 39;
     bool sel = (i == s_selected_idx);
 
     // Classic Pebble crisp drop-shadow under each rounded card
     graphics_context_set_fill_color(ctx, sel ? slate : border_dim);
     graphics_fill_rect(ctx, GRect(x + 2, y + 2, w, h), 6, GCornersAll);
 
-    GColor card_bg = sel ? ((s_editing_max && i == 2) ? slate : crimson) : GColorWhite;
+    GColor card_bg = sel ? ((s_editing_max && i == 3) ? slate : crimson) : GColorWhite;
     graphics_context_set_fill_color(ctx, card_bg);
     graphics_fill_rect(ctx, GRect(x, y, w, h), 6, GCornersAll);
 
-    graphics_context_set_stroke_color(ctx, sel ? ((s_editing_max && i == 2) ? gold : slate) : border_dim);
+    graphics_context_set_stroke_color(ctx, sel ? ((s_editing_max && i == 3) ? gold : slate) : border_dim);
     graphics_context_set_stroke_width(ctx, sel ? 2 : 1);
     graphics_draw_round_rect(ctx, GRect(x, y, w, h), 6);
 
     // Left icon medallion
     GColor badge_bg = sel ? GColorWhite : parchment_soft;
     graphics_context_set_fill_color(ctx, badge_bg);
-    graphics_fill_rect(ctx, GRect(x + 8, y + 9, 28, 28), 5, GCornersAll);
+    graphics_fill_rect(ctx, GRect(x + 8, y + 6, 26, 26), 5, GCornersAll);
     graphics_context_set_stroke_color(ctx, sel ? slate : border_dim);
     graphics_context_set_stroke_width(ctx, 1);
-    graphics_draw_round_rect(ctx, GRect(x + 8, y + 9, 28, 28), 5);
-    draw_row_icon(ctx, i, x + 22, y + 23, sel ? crimson : slate, sel ? gold : crimson);
+    graphics_draw_round_rect(ctx, GRect(x + 8, y + 6, 26, 26), 5);
+    draw_row_icon(ctx, i, x + 21, y + 19, sel ? crimson : slate, sel ? gold : crimson);
 
-    int16_t text_w = (i == 2) ? 88 : (w - 50);
+    int16_t text_w = (i == 3) ? 88 : (w - 48);
     graphics_context_set_text_color(ctx, sel ? GColorWhite : slate);
     graphics_draw_text(ctx, titles[i], fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                       GRect(x + 42, y + 3, text_w, 22),
+                       GRect(x + 40, y + 1, text_w, 22),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
     graphics_context_set_text_color(ctx, sel ? parchment_soft : sub_light);
-    int16_t sub_w = (i == 2) ? (s_editing_max ? (w - 102) : (w - 90)) : (w - 48);
-    graphics_draw_text(ctx, (sel && s_editing_max && i == 2) ? "Up/Dn: adjust" : subtitles[i],
+    int16_t sub_w = (i == 3) ? (s_editing_max ? (w - 98) : (w - 86)) : (w - 46);
+    graphics_draw_text(ctx, (sel && s_editing_max && i == 3) ? "Up/Dn: adjust" : subtitles[i],
                        fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                       GRect(x + 42, y + 24, sub_w, 16),
+                       GRect(x + 40, y + 20, sub_w, 16),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
-    if (i == 2) {
+    if (i == 3) {
       char pill_buf[16];
       if (s_editing_max) {
         snprintf(pill_buf, sizeof(pill_buf), "<%u>", (unsigned)cur_max);
@@ -178,15 +192,15 @@ static void menu_draw(Layer *layer, GContext *ctx) {
       }
       int16_t pw = s_editing_max ? 48 : 34;
       int16_t px = x + w - pw - 8;
-      int16_t py = y + 11;
+      int16_t py = y + 8;
       graphics_context_set_fill_color(ctx, (sel && s_editing_max) ? crimson : (sel ? GColorWhite : parchment_soft));
-      graphics_fill_rect(ctx, GRect(px, py, pw, 24), 5, GCornersAll);
+      graphics_fill_rect(ctx, GRect(px, py, pw, 23), 5, GCornersAll);
       graphics_context_set_stroke_color(ctx, (sel && s_editing_max) ? gold : (sel ? slate : border_dim));
       graphics_context_set_stroke_width(ctx, 1);
-      graphics_draw_round_rect(ctx, GRect(px, py, pw, 24), 5);
+      graphics_draw_round_rect(ctx, GRect(px, py, pw, 23), 5);
       graphics_context_set_text_color(ctx, (sel && s_editing_max) ? GColorWhite : slate);
       graphics_draw_text(ctx, pill_buf, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                         GRect(px, py + 1, pw, 22),
+                         GRect(px, py, pw, 22),
                          GTextOverflowModeFill, GTextAlignmentCenter, NULL);
     }
   }
@@ -194,9 +208,9 @@ static void menu_draw(Layer *layer, GContext *ctx) {
   // Bottom ornate Skyrim divider rule matching compass screen
   graphics_context_set_stroke_color(ctx, border_dim);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_draw_line(ctx, GPoint(14, EMERY_H - 10), GPoint((EMERY_W / 2) - 8, EMERY_H - 10));
-  graphics_draw_line(ctx, GPoint((EMERY_W / 2) + 8, EMERY_H - 10), GPoint(EMERY_W - 14, EMERY_H - 10));
-  draw_diamond(ctx, EMERY_W / 2, EMERY_H - 10, 4, gold);
+  graphics_draw_line(ctx, GPoint(14, EMERY_H - 7), GPoint((EMERY_W / 2) - 8, EMERY_H - 7));
+  graphics_draw_line(ctx, GPoint((EMERY_W / 2) + 8, EMERY_H - 7), GPoint(EMERY_W - 14, EMERY_H - 7));
+  draw_diamond(ctx, EMERY_W / 2, EMERY_H - 7, 3, gold);
 }
 
 static void menu_up_cb(ClickRecognizerRef recognizer, void *context) {
@@ -233,7 +247,7 @@ static void menu_select_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
   soft_tick_vibe();
-  if (s_selected_idx == 2) {
+  if (s_selected_idx == 3) {
     if (!s_editing_max) {
       s_editing_max = true;
       s_pending_max = poi_store_get()->max_pois;
@@ -256,6 +270,8 @@ static void menu_select_cb(ClickRecognizerRef recognizer, void *context) {
     if (s_find_new_cb) s_find_new_cb();
   } else if (action_idx == 1) {
     if (s_refresh_cb) s_refresh_cb();
+  } else if (action_idx == 2) {
+    if (s_save_parking_cb) s_save_parking_cb();
   }
 }
 
@@ -305,9 +321,11 @@ static void menu_win_unload(Window *window) {
 
 void compass_menu_show(CompassMenuFindNewCb find_new_cb,
                        CompassMenuRefreshCb refresh_cb,
+                       CompassMenuSaveParkingCb save_parking_cb,
                        CompassMenuMaxPoisCb max_pois_cb) {
   s_find_new_cb = find_new_cb;
   s_refresh_cb = refresh_cb;
+  s_save_parking_cb = save_parking_cb;
   s_max_pois_cb = max_pois_cb;
   if (s_menu_win) {
     if (s_menu_layer) layer_mark_dirty(s_menu_layer);
@@ -333,5 +351,6 @@ void compass_menu_deinit(void) {
   }
   s_find_new_cb = NULL;
   s_refresh_cb = NULL;
+  s_save_parking_cb = NULL;
   s_max_pois_cb = NULL;
 }

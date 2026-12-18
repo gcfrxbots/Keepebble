@@ -276,3 +276,7 @@ void comm_send_find_new(void) {
 void comm_send_set_max_pois(uint8_t max_pois) {
   enqueue_msg(MSG_W2P_SET_MAX_POIS, max_pois, 3);
 }
+
+void comm_send_save_parking(void) {
+  enqueue_msg(MSG_W2P_SAVE_PARKING, 0, 3);
+}

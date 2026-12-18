@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -104,6 +105,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.keepebble.companion.KeepebbleApplication
 import com.keepebble.companion.R
+import com.keepebble.companion.core.ClairvoyanceModule
+import com.keepebble.companion.core.ClairvoyanceUiState
 import com.keepebble.companion.core.KeepebbleModule
 import com.keepebble.companion.core.ModuleStatus
 import com.keepebble.companion.core.PebbleCoreRouter
@@ -126,6 +129,7 @@ import com.keepebble.core.keep.KeepColor
 import com.keepebble.core.keep.KeepSyncClient
 import com.keepebble.core.keep.NewItemPlacement
 import com.keepebble.core.protocol.PebbleProtocol
+import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
 import com.keepebble.core.shutterbeam.ShutterbeamProtocol
 import com.keepebble.core.update.UpdateVersionComparator
 import com.keepebble.core.update.WatchappReleaseArtifact
@@ -144,6 +148,7 @@ private enum class CoreRoute {
     DASHBOARD,
     KEEPEBBLE,
     SHUTTERBEAM,
+    CLAIRVOYANCE,
     WATCH_CONNECTION,
     BACKGROUND_SETTINGS,
     UPDATES,
@@ -165,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     router = app.pebbleCoreRouter,
                     repository = app.keepRepository,
                     shutterbeamModule = app.shutterbeamModule,
+                    clairvoyanceModule = app.clairvoyanceModule,
                     dispatcher = app.watchSyncDispatcher,
                     bridgeClient = app.emulatorBridgeClient,
                     updateManager = app.updateManager,
@@ -185,6 +191,7 @@ private fun RxDevPebbleCoreApp(
     router: PebbleCoreRouter,
     repository: KeepRepository,
     shutterbeamModule: ShutterbeamModule,
+    clairvoyanceModule: ClairvoyanceModule,
     dispatcher: WatchSyncDispatcher,
     bridgeClient: EmulatorBridgeClient,
     updateManager: UpdateManager,
@@ -201,6 +208,7 @@ private fun RxDevPebbleCoreApp(
     val activeSessions by router.activeWatchSessions.collectAsStateWithLifecycle()
     val uiState by repository.uiState.collectAsStateWithLifecycle()
     val shutterState by shutterbeamModule.uiState.collectAsStateWithLifecycle()
+    val clairvoyanceState by clairvoyanceModule.uiState.collectAsStateWithLifecycle()
     val a11yConnected by RxShutterAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val projectionRunning by ShutterbeamMediaProjectionService.isRunning.collectAsStateWithLifecycle()
     val bridgeEnabled by bridgeClient.enabled.collectAsStateWithLifecycle()
@@ -230,6 +238,7 @@ private fun RxDevPebbleCoreApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 batteryUnrestricted = BackgroundReliabilityHelper.isIgnoringBatteryOptimizations(context)
                 updateManager.refreshPermissionState()
+                clairvoyanceModule.refreshStateFromPrefs()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -242,6 +251,12 @@ private fun RxDevPebbleCoreApp(
         if (uiState.preferences.keepAliveServiceEnabled) {
             KeepSyncForegroundService.startAlwaysOn(context)
         }
+    }
+
+    val locationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        clairvoyanceModule.refreshStateFromPrefs()
     }
 
     var emailInput by remember { mutableStateOf(uiState.email.orEmpty()) }
@@ -304,6 +319,7 @@ private fun RxDevPebbleCoreApp(
 
     val keepebbleSummary = modules.firstOrNull { it.id == KeepebbleModule.MODULE_ID }
     val shutterSummary = modules.firstOrNull { it.id == ShutterbeamModule.MODULE_ID }
+    val clairvoyanceSummary = modules.firstOrNull { it.id == ClairvoyanceModule.MODULE_ID }
 
     when (currentRoute) {
         CoreRoute.DASHBOARD -> {
@@ -318,6 +334,7 @@ private fun RxDevPebbleCoreApp(
                     when (summary.id) {
                         KeepebbleModule.MODULE_ID -> currentRoute = CoreRoute.KEEPEBBLE
                         ShutterbeamModule.MODULE_ID -> currentRoute = CoreRoute.SHUTTERBEAM
+                        ClairvoyanceModule.MODULE_ID -> currentRoute = CoreRoute.CLAIRVOYANCE
                     }
                 },
                 onOpenWatchConnection = { currentRoute = CoreRoute.WATCH_CONNECTION },
@@ -559,6 +576,43 @@ private fun RxDevPebbleCoreApp(
                 },
                 onMarkWatchappInstalled = { watchapp ->
                     updateManager.markWatchappInstalled(watchapp)
+                },
+            )
+        }
+
+        CoreRoute.CLAIRVOYANCE -> {
+            ClairvoyanceScreen(
+                summary = clairvoyanceSummary,
+                state = clairvoyanceState,
+                onBack = { currentRoute = CoreRoute.DASHBOARD },
+                onToggleEnabled = { enabled ->
+                    clairvoyanceModule.updateSettings { it.copy(enabled = enabled) }
+                },
+                onLaunchWatch = {
+                    scope.launch { clairvoyanceModule.launchWatchapp() }
+                },
+                onRefreshNow = {
+                    clairvoyanceModule.triggerManualRefresh()
+                },
+                onRequestLocationPermission = {
+                    locationPermLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
+                },
+                onHeadingModeChange = { mode ->
+                    clairvoyanceModule.updateSettings { it.copy(headingMode = mode) }
+                },
+                onMaxPoisChange = { count ->
+                    clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(3, 12)) }
+                },
+                onToggleOsmFallback = { useOsm ->
+                    clairvoyanceModule.updateSettings { it.copy(useOsmFallback = useOsm) }
+                },
+                onSaveApiKey = { key ->
+                    clairvoyanceModule.saveApiKey(key)
                 },
             )
         }
@@ -879,6 +933,7 @@ private fun ModuleMenuCard(
                     imageVector = when (summary.id) {
                         KeepebbleModule.MODULE_ID -> Icons.Default.Lightbulb
                         ShutterbeamModule.MODULE_ID -> Icons.Default.CameraAlt
+                        ClairvoyanceModule.MODULE_ID -> Icons.Default.Explore
                         else -> Icons.Default.Extension
                     },
                     contentDescription = null,
@@ -2676,5 +2731,353 @@ private fun formatByteSize(bytes: Long): String {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+@Composable
+private fun ClairvoyanceScreen(
+    summary: PebbleModuleSummary?,
+    state: ClairvoyanceUiState,
+    onBack: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onLaunchWatch: () -> Unit,
+    onRefreshNow: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onHeadingModeChange: (Int) -> Unit,
+    onMaxPoisChange: (Int) -> Unit,
+    onToggleOsmFallback: (Boolean) -> Unit,
+    onSaveApiKey: (String?) -> Unit,
+) {
+    val settings = state.settings
+    var apiKeyInput by remember { mutableStateOf("") }
+    var maxPoisSlider by remember(settings.maxPois) { mutableStateOf(settings.maxPois.toFloat()) }
+
+    val headingModes = remember {
+        listOf(
+            ClairvoyanceProtocol.HEADING_WATCH.toInt() to "Watch",
+            ClairvoyanceProtocol.HEADING_AUTO_CAR.toInt() to "Auto (Car)",
+            ClairvoyanceProtocol.HEADING_PHONE.toInt() to "Phone",
+        )
+    }
+
+    Scaffold(
+        containerColor = RxBgDark,
+        topBar = {
+            RxCoreTopBar(
+                title = "Clairvoyance",
+                subtitle = summary?.let { "Status: ${it.statusLabel}" },
+                showBack = true,
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Clairvoyance HUD", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                                Text(
+                                    text = "${state.currentSpeedTier.label} · ${
+                                        ClairvoyanceProtocol.formatDistanceImperial(state.searchRadiusMeters)
+                                    } range · ${state.visiblePois.size} POIs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.enabled,
+                                onCheckedChange = onToggleEnabled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Source: ${state.lastFetchSource} · Magnetic Declination: ${
+                                if (state.declinationDeg >= 0) "+${state.declinationDeg}" else "${state.declinationDeg}"
+                            }°",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RxTextSecondary,
+                        )
+
+                        if (!state.lastError.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(state.lastError, style = MaterialTheme.typography.bodySmall, color = RxAmber)
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onLaunchWatch,
+                                enabled = settings.enabled,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                            ) {
+                                Text("Open on Watch")
+                            }
+                            OutlinedButton(
+                                onClick = onRefreshNow,
+                                enabled = settings.enabled && state.hasLocationPermission,
+                                border = BorderStroke(1.dp, RxBorder),
+                            ) {
+                                Text("Refresh POIs")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard(borderColor = if (state.hasLocationPermission) RxBorder else RxRedDeep) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Location & Compass", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                            StatusPill(
+                                label = if (state.hasLocationPermission) "GPS Ready" else "Needs GPS",
+                                textColor = if (state.hasLocationPermission) RxActiveGreen else RxRedBright,
+                                containerColor = if (state.hasLocationPermission) RxActiveGreenBg else RxRedContainer,
+                            )
+                        }
+
+                        if (!state.hasLocationPermission) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Precise GPS permission is needed to find nearby Google Maps landmarks and adapt range to your travel speed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxTextSecondary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = onRequestLocationPermission,
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                            ) {
+                                Text("Grant Location Access")
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        } else {
+                            Spacer(Modifier.height(6.dp))
+                        }
+
+                        Text("Compass Mode", style = MaterialTheme.typography.labelMedium, color = RxTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            headingModes.forEach { (modeId, label) ->
+                                val selected = settings.headingMode == modeId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onHeadingModeChange(modeId) },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = RxRed,
+                                        selectedLabelColor = Color.White,
+                                        labelColor = RxTextSecondary,
+                                    ),
+                                )
+                            }
+                        }
+                        Text(
+                            text = when (settings.headingMode) {
+                                ClairvoyanceProtocol.HEADING_WATCH.toInt() ->
+                                    "Uses your watch compass (60 Hz fused) with true-north declination and soft auto-recalibration."
+                                ClairvoyanceProtocol.HEADING_AUTO_CAR.toInt() ->
+                                    "Uses watch compass on foot/bike, then switches to phone sensors above 15 mph to avoid car frame interference."
+                                else ->
+                                    "Streams stabilized phone rotation-vector heading to the watch."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Max Compass Icons", style = MaterialTheme.typography.bodyMedium, color = RxTextPrimary)
+                            Text("${maxPoisSlider.roundToInt()} POIs", fontWeight = FontWeight.SemiBold, color = RxRedBright)
+                        }
+                        Slider(
+                            value = maxPoisSlider,
+                            onValueChange = { maxPoisSlider = it },
+                            onValueChangeFinished = { onMaxPoisChange(maxPoisSlider.roundToInt()) },
+                            valueRange = 3f..12f,
+                            steps = 8,
+                            colors = SliderDefaults.colors(
+                                thumbColor = RxRedBright,
+                                activeTrackColor = RxRed,
+                                inactiveTrackColor = RxCharcoalElevated,
+                            ),
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("OpenStreetMap Fallback", color = RxTextPrimary)
+                                Text(
+                                    "Query free Overpass API if no Google Maps API key is saved or quota is hit",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.useOsmFallback,
+                                onCheckedChange = onToggleOsmFallback,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Google Maps Places API", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                            StatusPill(
+                                label = if (state.hasApiKey) "Key Saved" else "No Key",
+                                textColor = if (state.hasApiKey) RxActiveGreen else RxTextSecondary,
+                                containerColor = if (state.hasApiKey) RxActiveGreenBg else RxCharcoalElevated,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Stored encrypted in Android Keystore. Enables Google Maps Places Nearby Search (New) with OpenStreetMap fallback when blank.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text(if (state.hasApiKey) "Replace Google Maps API Key" else "Google Maps API Key") },
+                            placeholder = { Text("AIza...") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onSaveApiKey(apiKeyInput.trim())
+                                    apiKeyInput = ""
+                                },
+                                enabled = apiKeyInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                            ) {
+                                Text("Save Key")
+                            }
+                            if (state.hasApiKey) {
+                                OutlinedButton(
+                                    onClick = { onSaveApiKey(null) },
+                                    border = BorderStroke(1.dp, RxBorder),
+                                ) {
+                                    Text("Clear Key")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "Speed-Scaled Radius & Active POIs",
+                            fontWeight = FontWeight.Bold,
+                            color = RxTextPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Foot: 500m (~0.3 mi) · Bike: 1.6 km (1 mi) · Car: 4.8 km (3 mi) · Highway: 12 km (7.5 mi)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RxTextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        if (state.visiblePois.isEmpty()) {
+                            Text(
+                                "Open Clairvoyance on your Pebble or tap Refresh POIs to populate nearby landmarks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RxTextSecondary,
+                            )
+                        } else {
+                            state.visiblePois.forEachIndexed { idx, poi ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        color = RxBorder,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = poi.name,
+                                            color = RxTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Bearing ${poi.bearingDeg}° · Icon #${poi.iconId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = RxTextSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = ClairvoyanceProtocol.formatDistanceImperial(poi.distanceMeters),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RxRedBright,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
     }
 }

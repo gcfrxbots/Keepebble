@@ -2,6 +2,8 @@ package com.keepebble.companion
 
 import android.app.Application
 import android.util.Log
+import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
+import com.keepebble.companion.core.ClairvoyanceModule
 import com.keepebble.companion.core.KeepebbleModule
 import com.keepebble.companion.core.ModuleStatus
 import com.keepebble.companion.core.PebbleCoreRouter
@@ -38,6 +40,9 @@ class KeepebbleApplication : Application() {
     lateinit var shutterbeamPreferences: ShutterbeamPreferences
         private set
 
+    lateinit var clairvoyancePreferences: ClairvoyancePreferences
+        private set
+
     lateinit var emulatorBridgeClient: EmulatorBridgeClient
         private set
 
@@ -53,6 +58,9 @@ class KeepebbleApplication : Application() {
     lateinit var shutterbeamModule: ShutterbeamModule
         private set
 
+    lateinit var clairvoyanceModule: ClairvoyanceModule
+        private set
+
     lateinit var pebbleCoreRouter: PebbleCoreRouter
         private set
 
@@ -63,6 +71,7 @@ class KeepebbleApplication : Application() {
         super.onCreate()
         credentialStore = CredentialStore(this)
         shutterbeamPreferences = ShutterbeamPreferences(this)
+        clairvoyancePreferences = ClairvoyancePreferences(this)
         keepRepository = KeepRepository(
             store = credentialStore,
             externalScope = applicationScope,
@@ -109,9 +118,17 @@ class KeepebbleApplication : Application() {
             emulatorBridgeClient = emulatorBridgeClient,
             scope = applicationScope,
         )
+        clairvoyanceModule = ClairvoyanceModule(
+            context = this,
+            prefs = clairvoyancePreferences,
+            credentialStore = credentialStore,
+            emulatorBridgeClient = emulatorBridgeClient,
+            scope = applicationScope,
+        )
 
         pebbleCoreRouter.registerModule(keepebbleModule)
         pebbleCoreRouter.registerModule(shutterbeamModule)
+        pebbleCoreRouter.registerModule(clairvoyanceModule)
         pebbleCoreRouter.registerPlaceholder(
             PebbleModuleSummary(
                 id = "slot_future_2",

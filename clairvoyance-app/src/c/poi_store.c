@@ -1,0 +1,74 @@
+#include "poi_store.h"
+#include <string.h>
+
+static ClairvoyanceState s_state;
+
+void poi_store_init(void) {
+  memset(&s_state, 0, sizeof(s_state));
+  s_state.range_m = 500;
+  s_state.speed_tier = 0;
+  s_state.heading_mode = HEADING_WATCH;
+  s_state.status_code = STATUS_SEARCHING;
+  strncpy(s_state.status_text, "Scanning nearby...", sizeof(s_state.status_text) - 1);
+}
+
+ClairvoyanceState *poi_store_get(void) {
+  return &s_state;
+}
+
+void poi_store_unpack_batch(const uint8_t *data, uint16_t len) {
+  if (!data || len < 1) return;
+
+  uint8_t count = data[0];
+  if (count > MAX_POIS) count = MAX_POIS;
+
+  uint16_t pos = 1;
+  uint8_t parsed = 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (pos + 6 > len) break;
+    uint16_t bearing = (uint16_t)data[pos] | ((uint16_t)data[pos + 1] << 8);
+    uint16_t dist = (uint16_t)data[pos + 2] | ((uint16_t)data[pos + 3] << 8);
+    uint8_t icon_id = data[pos + 4];
+    uint8_t name_len = data[pos + 5];
+    pos += 6;
+    if (pos + name_len > len) break;
+
+    ClairvoyancePoi *poi = &s_state.pois[parsed];
+    poi->bearing_deg = bearing % 360;
+    poi->dist_m = dist;
+    poi->icon_id = (icon_id < 64) ? icon_id : 0;
+
+    uint8_t copy_len = (name_len <= MAX_POI_NAME_BYTES) ? name_len : MAX_POI_NAME_BYTES;
+    if (copy_len > 0) {
+      memcpy(poi->name, &data[pos], copy_len);
+    }
+    poi->name[copy_len] = '\0';
+
+    pos += name_len;
+    parsed++;
+  }
+  s_state.poi_count = parsed;
+}
+
+void poi_store_set_state(int16_t declination_deg, uint16_t range_m,
+                         uint8_t speed_tier, uint8_t heading_mode) {
+  s_state.declination_deg = declination_deg;
+  s_state.range_m = (range_m >= 50) ? range_m : 500;
+  s_state.speed_tier = speed_tier;
+  s_state.heading_mode = heading_mode;
+}
+
+void poi_store_set_phone_heading(uint16_t heading_deg) {
+  s_state.phone_heading_deg = heading_deg % 360;
+  s_state.has_phone_heading = true;
+}
+
+void poi_store_set_status(uint8_t status_code, const char *text) {
+  s_state.status_code = status_code;
+  if (text) {
+    strncpy(s_state.status_text, text, sizeof(s_state.status_text) - 1);
+    s_state.status_text[sizeof(s_state.status_text) - 1] = '\0';
+  } else {
+    s_state.status_text[0] = '\0';
+  }
+}

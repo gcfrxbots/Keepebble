@@ -2,8 +2,10 @@
 
 A unified **Android companion hub (`RxDev Pebble Core`)** paired with standalone **Pebble watchapps** (`emery` / Pebble Time 2, `basalt`, `chalk`, `diorite`) powered by `PebbleKitAndroid2`.
 
-- **RxDev Pebble Core (`rxdev-pebble-core/`):** Central dark-mode Android companion app designed to host and communicate with **multiple Pebble apps concurrently** by watchapp UUID (`PebbleCoreRouter` + `PebbleAppModule`), with a hierarchical dashboard (`Keepebble: Active`, reserved slots for upcoming RxDev apps, plus shared watch connection and battery settings).
+- **RxDev Pebble Core (`rxdev-pebble-core/`):** Central dark-mode Android companion app designed to host and communicate with **multiple Pebble apps concurrently** by watchapp UUID (`PebbleCoreRouter` + `PebbleAppModule`), with a hierarchical dashboard (`Keepebble`, `Shutterbeam`, `Clairvoyance`, plus shared watch connection, background settings, and GitHub auto-updates).
 - **Keepebble (`keepebble-app/`):** Standalone zero-server Google Keep checklist watchapp built in C with a color-coded Keep header bar, touch & button controls, native voice dictation, persistent offline flash caching, binary-batched sync, and fun animations.
+- **Shutterbeam (`shutterbeam-app/`):** Live camera remote viewfinder and shutter trigger for Pebble Time 2 (`emery`) using MediaProjection or accessibility capture.
+- **Clairvoyance (`clairvoyance-app/`):** Elder Scrolls Skyrim-style HUD compass (`emery`) showing Google Maps Places (or free OpenStreetMap fallback) as distance-scaled Skyrim icons with cardinal markers (`N`, `NE`, `E`, ...), speed-adaptive search radius (`Foot` to `Highway`), centered POI label + `ft`/`mi` distance in Dragonwick bold, and smooth 30 FPS turning.
 
 Note: This was built primarily using Gemini and Antigravity, with manual PebbleKitAndroid2 implementation to integrate the watch communication. All auth flows and GUI design were built manually.
 
@@ -18,20 +20,24 @@ Keepebble/
 │   ├── keep-core/                  # Pure Kotlin JVM module: gpsoauth + KeepSyncClient + batch protocol tests
 │   └── app/                        # Dark-mode Jetpack Compose hub + PebbleKitAndroid2 multi-app router
 │       └── src/main/java/com/keepebble/companion/core/
-│           ├── PebbleAppModule.kt  # Module interface for any hosted Pebble app
-│           ├── PebbleCoreRouter.kt # Concurrent UUID-keyed watchapp & session router
-│           └── KeepebbleModule.kt  # Hosted Keepebble module
+│           ├── PebbleAppModule.kt   # Module interface for any hosted Pebble app
+│           ├── PebbleCoreRouter.kt  # Concurrent UUID-keyed watchapp & session router
+│           ├── KeepebbleModule.kt   # Hosted Keepebble module
+│           ├── ShutterbeamModule.kt # Hosted Shutterbeam module
+│           └── ClairvoyanceModule.kt# Hosted Clairvoyance compass + Places module
 ├── keepebble-app/                  # Pebble C watchapp (emery, basalt, chalk, diorite)
 │   ├── package.json
 │   ├── wscript
 │   ├── Dockerfile                  # Reproducible Pebble SDK build + emery emulator container
 │   └── src/c/
 ├── shutterbeam-app/                # Camera remote shutter + viewfinder watchapp (emery)
+├── clairvoyance-app/               # Skyrim HUD compass + Google Maps POI radar (emery)
 ├── Releases/                       # Committed APK + PBW binaries and manifest.json for auto-updates
 │   ├── manifest.json
 │   ├── rxdev-pebble-core.apk
 │   ├── keepebble.pbw
-│   └── shutterbeam.pbw
+│   ├── shutterbeam.pbw
+│   └── clairvoyance.pbw
 ├── scripts/stage_releases.ps1      # Copies built APK/PBWs into Releases/ and computes SHA-256 hashes
 └── <future-watchapp>/              # Space for additional RxDev Pebble watchapps
 ```
@@ -69,6 +75,16 @@ Keepebble/
 | **`+ Add by voice`** or **Long-Press Select** | Dictate a new item via Pebble `DictationSession` (punctuation stripped automatically) |
 | **Back** *(inside a list)* | Open **Your Lists** picker (single tap or **Select** switches lists; **Refresh** row at bottom) |
 | **Back** *(on Your Lists)* | Close app |
+
+---
+
+## Clairvoyance Watchapp (`clairvoyance-app/`, UUID `a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003`)
+
+- **Skyrim HUD Compass:** Horizontal compass rule across `emery` (`200×228`) with smooth 30 FPS scrolling cardinal ticks (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), accented `N`, and a center reticle.
+- **Distance-Scaled Landmarks:** Slices 64 Skyrim-style icons from a 24×24 64-color atlas (`12px–30px` depending on proximity). When a landmark passes within `±12°` of center, its name (top) and imperial distance (`ft` under 1/4 mile, `mi` at or above 1/4 mile) render in **Dragonwick** bold.
+- **Google Maps Places + Speed Scaling:** Automatically expands search range as you speed up (`Foot` 500 m, `Bike` 1.6 km, `Car` 4.8 km, `Highway` 12 km) and selects up to `maxPois` (`3–12`, default `8`) landmarks so the compass stays readable. Supports free OpenStreetMap Overpass fallback if no Google Maps API key is configured.
+- **Smooth Zero-Hassle Compass:** Defaults to Watch Compass (60 Hz sensor fusion + Android `GeomagneticField` true-north declination) without nagging re-calibration modals, with optional `Auto (Car)` (>15 mph phone sensor switch) and `Phone` heading modes.
+- **Watch Controls:** **Select** forces a fresh POI lookup/reshuffle; **Up / Down** adjusts `maxPois`; **Back** exits.
 
 ---
 
@@ -131,6 +147,6 @@ Outputs:
   - Checks automatically on launch (6-hour cooldown) and every 12 hours in the background via `UpdateCheckWorker`.
   - Verifies every downloaded `.apk` and `.pbw` against its `sha256` checksum in `Releases/manifest.json` before prompting Android's package installer or handing the `.pbw` directly to the Pebble companion app.
 - **Publishing a New Release:**
-  1. Bump `versionCode` / `versionName` in `rxdev-pebble-core/app/build.gradle.kts` (and/or `version` in `keepebble-app/package.json` or `shutterbeam-app/package.json`) and rebuild the release APK and `.pbw` files.
-  2. Run `.\scripts\stage_releases.ps1` to copy `rxdev-pebble-core.apk`, `keepebble.pbw`, and `shutterbeam.pbw` into `Releases/` and regenerate `Releases/manifest.json` with updated SHA-256 hashes.
+  1. Bump `versionCode` / `versionName` in `rxdev-pebble-core/app/build.gradle.kts` (and/or `version` in `keepebble-app/package.json`, `shutterbeam-app/package.json`, `clairvoyance-app/package.json`) and rebuild the release APK and `.pbw` files.
+  2. Run `.\scripts\stage_releases.ps1` to copy `rxdev-pebble-core.apk`, `keepebble.pbw`, `shutterbeam.pbw`, and `clairvoyance.pbw` into `Releases/` and regenerate `Releases/manifest.json` with updated SHA-256 hashes.
   3. Commit and push `Releases/` to `main`.

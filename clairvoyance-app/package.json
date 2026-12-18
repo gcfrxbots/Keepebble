@@ -1,0 +1,69 @@
+{
+  "name": "clairvoyance",
+  "author": "RxDev",
+  "version": "1.1.0",
+  "keywords": [
+    "clairvoyance-app",
+    "compass",
+    "skyrim",
+    "rxdev"
+  ],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Clairvoyance",
+    "uuid": "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
+    "sdkVersion": "3",
+    "enableMultiJS": false,
+    "targetPlatforms": [
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "companionApp": {
+      "android": {
+        "url": "https://github.com/gcfrxbots/rxdev-pebble-core",
+        "apps": [
+          {
+            "package": "com.keepebble.companion"
+          }
+        ]
+      }
+    },
+    "messageKeys": [],
+    "resources": {
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "IMAGE_MENU_ICON",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        },
+        {
+          "type": "bitmap",
+          "name": "IMAGE_POI_ATLAS",
+          "file": "images/poi_atlas.png"
+        },
+        {
+          "type": "font",
+          "name": "FONT_DRAGONWICK_22",
+          "file": "fonts/dragonwick-fg.ttf",
+          "characterRegex": "[ -~]"
+        },
+        {
+          "type": "font",
+          "name": "FONT_DRAGONWICK_18",
+          "file": "fonts/dragonwick-fg.ttf",
+          "characterRegex": "[ -~]"
+        },
+        {
+          "type": "font",
+          "name": "FONT_DRAGONWICK_14",
+          "file": "fonts/dragonwick-fg.ttf",
+          "characterRegex": "[ -~]"
+        }
+      ]
+    }
+  }
+}

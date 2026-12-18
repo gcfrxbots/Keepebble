@@ -1,0 +1,551 @@
+package com.keepebble.companion.core
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
+import android.os.Looper
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
+import com.keepebble.companion.clairvoyance.ClairvoyanceSettings
+import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
+import com.keepebble.companion.data.CredentialStore
+import com.keepebble.companion.pebble.EmulatorBridgeClient
+import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
+import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
+import com.keepebble.core.clairvoyance.GooglePlacesClient
+import io.rebble.pebblekit2.client.DefaultPebbleSender
+import io.rebble.pebblekit2.common.model.PebbleDictionary
+import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
+import io.rebble.pebblekit2.common.model.TransmissionResult
+import io.rebble.pebblekit2.common.model.WatchIdentifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import kotlin.math.roundToInt
+
+data class ClairvoyanceUiState(
+    val settings: ClairvoyanceSettings = ClairvoyanceSettings(),
+    val watchActive: Boolean = false,
+    val hasApiKey: Boolean = false,
+    val hasLocationPermission: Boolean = false,
+    val currentSpeedTier: ClairvoyanceProtocol.SpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT,
+    val searchRadiusMeters: Int = ClairvoyanceProtocol.SpeedTier.FOOT.radiusMeters,
+    val declinationDeg: Int = 0,
+    val visiblePois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList(),
+    val lastFetchSource: String = "Standby",
+    val lastError: String? = null,
+)
+
+/**
+ * Clairvoyance module hosted inside RxDev Pebble Core.
+ * Streams nearby Google Maps (or optional OSM fallback) POIs scaled by travel speed,
+ * computes GeomagneticField declination for Watch true-north accuracy, and can optionally
+ * stream phone heading in Car Auto or Phone Compass mode.
+ */
+class ClairvoyanceModule(
+    context: Context,
+    private val prefs: ClairvoyancePreferences,
+    private val credentialStore: CredentialStore,
+    private val emulatorBridgeClient: EmulatorBridgeClient?,
+    private val scope: CoroutineScope,
+    private val placesClient: GooglePlacesClient = GooglePlacesClient(),
+) : PebbleAppModule {
+
+    private val appContext = context.applicationContext
+    private val locationManager = appContext.getSystemService(LocationManager::class.java)
+    private val sendMutex = Mutex()
+    private val headingTracker = PhoneHeadingTracker(appContext) { deg ->
+        scope.launch {
+            sendPhoneHeadingIfNeeded(deg)
+        }
+    }
+
+    override val id: String = MODULE_ID
+    override val watchappUuid: UUID = ClairvoyanceProtocol.WATCHAPP_UUID
+
+    private val _uiState = MutableStateFlow(
+        ClairvoyanceUiState(
+            settings = prefs.load(),
+            hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
+            hasLocationPermission = checkLocationPermission(),
+        ),
+    )
+    val uiState: StateFlow<ClairvoyanceUiState> = _uiState.asStateFlow()
+
+    private val _summaryFlow = MutableStateFlow(buildSummary(_uiState.value))
+    override val summaryFlow: StateFlow<PebbleModuleSummary> = _summaryFlow.asStateFlow()
+
+    @Volatile
+    private var activeWatch: WatchIdentifier? = null
+    @Volatile
+    private var watchOpen = false
+    @Volatile
+    private var smoothedSpeedMps = 0f
+    @Volatile
+    private var activeSpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT
+    @Volatile
+    private var lastTierUpgradeMs = 0L
+    @Volatile
+    private var lastFetchLocation: Location? = null
+    @Volatile
+    private var lastFetchTimeMs = 0L
+    @Volatile
+    private var cachedCandidates: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
+    @Volatile
+    private var selectedPois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
+    private var persistentSender: DefaultPebbleSender? = null
+    private var fetchJob: Job? = null
+
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            scope.launch {
+                handleLocationUpdate(location, forceFetch = false)
+            }
+        }
+
+        @Deprecated("Deprecated in Android API 29")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    }
+
+    init {
+        scope.launch {
+            uiState.collect { st ->
+                _summaryFlow.value = buildSummary(st)
+            }
+        }
+    }
+
+    override fun isReadyForWatch(): Boolean = prefs.load().enabled
+
+    fun refreshStateFromPrefs() {
+        _uiState.update {
+            it.copy(
+                settings = prefs.load(),
+                hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
+                hasLocationPermission = checkLocationPermission(),
+            )
+        }
+    }
+
+    fun saveApiKey(apiKey: String?) {
+        credentialStore.saveGoogleMapsApiKey(apiKey)
+        refreshStateFromPrefs()
+    }
+
+    fun updateSettings(transform: (ClairvoyanceSettings) -> ClairvoyanceSettings) {
+        val next = prefs.update(transform)
+        _uiState.update { it.copy(settings = next) }
+        if (watchOpen) {
+            syncHeadingTrackerState(next)
+            val loc = lastFetchLocation ?: getBestLastKnownLocation()
+            if (loc != null) {
+                scope.launch {
+                    val reshaped = ClairvoyanceProtocol.selectRandomPois(cachedCandidates, next.maxPois)
+                    selectedPois = ClairvoyanceProtocol.recalculateRelative(reshaped, loc.latitude, loc.longitude)
+                    sendStateAndPoisToWatch(
+                        declinationDeg = _uiState.value.declinationDeg,
+                        rangeMeters = activeSpeedTier.radiusMeters,
+                        tier = activeSpeedTier,
+                        headingMode = next.headingMode.toUByte(),
+                        pois = selectedPois,
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerManualRefresh() {
+        val loc = getBestLastKnownLocation()
+        if (loc != null) {
+            scope.launch {
+                handleLocationUpdate(loc, forceFetch = true)
+            }
+        } else {
+            refreshStateFromPrefs()
+        }
+    }
+
+    override suspend fun onWatchAppOpened(watch: WatchIdentifier) {
+        if (!isReadyForWatch()) return
+        activeWatch = watch
+        startCompassSession()
+    }
+
+    override suspend fun onWatchAppClosed(watch: WatchIdentifier) {
+        stopCompassSession()
+    }
+
+    override suspend fun onWatchMessage(data: PebbleDictionary, watch: WatchIdentifier?) {
+        if (!isReadyForWatch()) return
+        if (watch != null) activeWatch = watch
+
+        val msgType = data.getUInt(ClairvoyanceProtocol.KEY_MSG_TYPE)?.toUByte() ?: return
+        when (msgType) {
+            ClairvoyanceProtocol.MSG_W2P_START -> startCompassSession()
+            ClairvoyanceProtocol.MSG_W2P_REFRESH -> {
+                val loc = getBestLastKnownLocation()
+                if (loc != null) {
+                    handleLocationUpdate(loc, forceFetch = true)
+                } else {
+                    startCompassSession()
+                }
+            }
+            ClairvoyanceProtocol.MSG_W2P_STOP -> stopCompassSession()
+        }
+    }
+
+    suspend fun launchWatchapp(): Boolean {
+        if (emulatorBridgeClient?.isEnabled == true) {
+            return emulatorBridgeClient.connectedWatchName.value != null
+        }
+        val sender = runCatching { DefaultPebbleSender(appContext) }.getOrNull() ?: return false
+        return try {
+            val res = sender.startAppOnTheWatch(watchappUuid, null)
+            res != null && res.values.any { it is TransmissionResult.Success }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to launch Clairvoyance on watch", t)
+            false
+        } finally {
+            runCatching { sender.close() }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startCompassSession() {
+        watchOpen = true
+        val st = prefs.load()
+        val hasPerm = checkLocationPermission()
+        _uiState.update {
+            it.copy(
+                watchActive = true,
+                settings = st,
+                hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
+                hasLocationPermission = hasPerm,
+                lastError = null,
+            )
+        }
+
+        if (!hasPerm) {
+            sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_PERMISSION, "Grant Location in Core")
+            _uiState.update { it.copy(lastError = "Location permission required") }
+            return
+        }
+
+        locationManager?.let { lm ->
+            runCatching {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 5f, locationListener, Looper.getMainLooper())
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 10f, locationListener, Looper.getMainLooper())
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed registering location updates", err)
+            }
+        }
+
+        syncHeadingTrackerState(st)
+        sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Scanning map...")
+
+        val initialLoc = getBestLastKnownLocation()
+        if (initialLoc != null) {
+            handleLocationUpdate(initialLoc, forceFetch = true)
+        } else {
+            sendStatus(ClairvoyanceProtocol.STATUS_SEARCHING, "Waiting for GPS...")
+        }
+    }
+
+    private fun stopCompassSession() {
+        watchOpen = false
+        fetchJob?.cancel()
+        fetchJob = null
+        headingTracker.stop()
+        runCatching { locationManager?.removeUpdates(locationListener) }
+        runCatching { persistentSender?.close() }
+        persistentSender = null
+        _uiState.update { it.copy(watchActive = false) }
+    }
+
+    private fun syncHeadingTrackerState(settings: ClairvoyanceSettings) {
+        val mode = settings.headingMode.toUByte()
+        val needsPhoneHeading = mode == ClairvoyanceProtocol.HEADING_PHONE ||
+            (mode == ClairvoyanceProtocol.HEADING_AUTO_CAR && activeSpeedTier.code >= ClairvoyanceProtocol.SpeedTier.CAR.code)
+        if (watchOpen && needsPhoneHeading) {
+            headingTracker.start()
+        } else {
+            headingTracker.stop()
+        }
+    }
+
+    private suspend fun handleLocationUpdate(location: Location, forceFetch: Boolean) {
+        val decl = headingTracker.updateDeclination(location.latitude, location.longitude, location.altitude)
+
+        // Update EMA speed and SpeedTier with 10s hysteresis against brief stops at traffic lights
+        val rawSpeed = if (location.hasSpeed()) location.speed.coerceAtLeast(0f) else 0f
+        smoothedSpeedMps = smoothedSpeedMps * 0.65f + rawSpeed * 0.35f
+        val candidateTier = ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(smoothedSpeedMps)
+        val now = System.currentTimeMillis()
+        val nextTier = when {
+            candidateTier.code > activeSpeedTier.code -> {
+                lastTierUpgradeMs = now
+                candidateTier
+            }
+            candidateTier.code < activeSpeedTier.code && (now - lastTierUpgradeMs > 10_000L) -> candidateTier
+            else -> activeSpeedTier
+        }
+        val tierChanged = nextTier != activeSpeedTier
+        activeSpeedTier = nextTier
+        syncHeadingTrackerState(prefs.load())
+
+        val settings = prefs.load()
+        val prevLoc = lastFetchLocation
+        val movedMeters = if (prevLoc != null) prevLoc.distanceTo(location) else Float.MAX_VALUE
+        val minRefetchDist = (activeSpeedTier.radiusMeters * 0.30f).coerceAtLeast(60f)
+        val elapsedMs = now - lastFetchTimeMs
+        val shouldFetch = forceFetch ||
+            cachedCandidates.isEmpty() ||
+            tierChanged ||
+            movedMeters >= minRefetchDist ||
+            elapsedMs >= 45_000L
+
+        if (shouldFetch && fetchJob?.isActive != true) {
+            lastFetchLocation = location
+            lastFetchTimeMs = now
+            fetchJob = scope.launch(Dispatchers.IO) {
+                fetchAndDispatchPois(location, decl, activeSpeedTier, settings)
+            }
+        } else if (selectedPois.isNotEmpty() && watchOpen) {
+            // Recompute relative bearings & distances smoothly as user moves
+            val updatedPois = ClairvoyanceProtocol.recalculateRelative(
+                selectedPois,
+                location.latitude,
+                location.longitude,
+            )
+            selectedPois = updatedPois
+            _uiState.update {
+                it.copy(
+                    declinationDeg = decl,
+                    currentSpeedTier = activeSpeedTier,
+                    searchRadiusMeters = activeSpeedTier.radiusMeters,
+                    visiblePois = updatedPois,
+                )
+            }
+            sendStateAndPoisToWatch(
+                declinationDeg = decl,
+                rangeMeters = activeSpeedTier.radiusMeters,
+                tier = activeSpeedTier,
+                headingMode = settings.headingMode.toUByte(),
+                pois = updatedPois,
+            )
+        }
+    }
+
+    private suspend fun fetchAndDispatchPois(
+        location: Location,
+        decl: Int,
+        tier: ClairvoyanceProtocol.SpeedTier,
+        settings: ClairvoyanceSettings,
+    ) {
+        val apiKey = credentialStore.getGoogleMapsApiKey()
+        val result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
+        val sourceLabel: String
+
+        if (!apiKey.isNullOrBlank()) {
+            sourceLabel = "Google Maps"
+            result = placesClient.searchNearbyGoogleMaps(
+                apiKey = apiKey,
+                lat = location.latitude,
+                lon = location.longitude,
+                radiusMeters = tier.radiusMeters,
+                maxResultCount = 20,
+            )
+        } else if (settings.useOsmFallback) {
+            sourceLabel = "OpenStreetMap"
+            result = placesClient.searchNearbyOsmOverpass(
+                lat = location.latitude,
+                lon = location.longitude,
+                radiusMeters = tier.radiusMeters,
+                limit = 24,
+            )
+        } else {
+            sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
+            _uiState.update {
+                it.copy(
+                    lastFetchSource = "API Key required",
+                    lastError = "Add a Google Maps API Key or enable OpenStreetMap fallback",
+                )
+            }
+            return
+        }
+
+        result.onSuccess { candidates ->
+            cachedCandidates = candidates
+            val chosen = ClairvoyanceProtocol.selectRandomPois(candidates, settings.maxPois)
+            val relative = ClairvoyanceProtocol.recalculateRelative(chosen, location.latitude, location.longitude)
+            selectedPois = relative
+
+            _uiState.update {
+                it.copy(
+                    declinationDeg = decl,
+                    currentSpeedTier = tier,
+                    searchRadiusMeters = tier.radiusMeters,
+                    visiblePois = relative,
+                    lastFetchSource = "$sourceLabel (${tier.label})",
+                    lastError = null,
+                )
+            }
+
+            if (watchOpen) {
+                sendStateAndPoisToWatch(
+                    declinationDeg = decl,
+                    rangeMeters = tier.radiusMeters,
+                    tier = tier,
+                    headingMode = settings.headingMode.toUByte(),
+                    pois = relative,
+                )
+                if (relative.isEmpty()) {
+                    sendStatus(ClairvoyanceProtocol.STATUS_READY, "No places in range")
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Nearby POI fetch failed via $sourceLabel", err)
+            _uiState.update {
+                it.copy(
+                    lastFetchSource = "$sourceLabel failed",
+                    lastError = err.message ?: "Map lookup failed",
+                )
+            }
+            if (watchOpen) {
+                sendStatus(ClairvoyanceProtocol.STATUS_ERROR, "Map lookup failed")
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun getBestLastKnownLocation(): Location? {
+        if (!checkLocationPermission()) return null
+        val lm = locationManager ?: return null
+        val gps = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+        val net = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+        val passive = runCatching { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
+        return listOfNotNull(gps, net, passive).maxByOrNull { it.time }
+    }
+
+    private fun checkLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private suspend fun sendStateAndPoisToWatch(
+        declinationDeg: Int,
+        rangeMeters: Int,
+        tier: ClairvoyanceProtocol.SpeedTier,
+        headingMode: UByte,
+        pois: List<ClairvoyanceProtocol.NearbyPoi>,
+    ) {
+        val batchBytes = ClairvoyanceProtocol.packPoiBatch(pois)
+        val dict: PebbleDictionary = mapOf(
+            ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_POI_BATCH),
+            ClairvoyanceProtocol.KEY_DECLINATION to PebbleDictionaryItem.Int16(declinationDeg.toShort()),
+            ClairvoyanceProtocol.KEY_RANGE_M to PebbleDictionaryItem.UInt16(rangeMeters.coerceIn(50, 65535).toUShort()),
+            ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(tier.code),
+            ClairvoyanceProtocol.KEY_HEADING_MODE to PebbleDictionaryItem.UInt8(headingMode),
+            ClairvoyanceProtocol.KEY_POI_BATCH to PebbleDictionaryItem.Bytes(batchBytes),
+        )
+        sendDictionary(dict)
+    }
+
+    private suspend fun sendPhoneHeadingIfNeeded(headingDeg: Int) {
+        if (!watchOpen) return
+        val mode = prefs.load().headingMode.toUByte()
+        val shouldSend = mode == ClairvoyanceProtocol.HEADING_PHONE ||
+            (mode == ClairvoyanceProtocol.HEADING_AUTO_CAR && activeSpeedTier.code >= ClairvoyanceProtocol.SpeedTier.CAR.code)
+        if (!shouldSend) return
+
+        val dict: PebbleDictionary = mapOf(
+            ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_HEADING),
+            ClairvoyanceProtocol.KEY_PHONE_HEADING to PebbleDictionaryItem.UInt16(headingDeg.mod(360).toUShort()),
+        )
+        sendDictionary(dict)
+    }
+
+    private suspend fun sendStatus(status: UByte, message: String) {
+        val dict: PebbleDictionary = mapOf(
+            ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_STATUS),
+            ClairvoyanceProtocol.KEY_STATUS to PebbleDictionaryItem.UInt8(status),
+            ClairvoyanceProtocol.KEY_TEXT to PebbleDictionaryItem.Text(message.take(35)),
+        )
+        sendDictionary(dict)
+    }
+
+    private suspend fun sendDictionary(data: PebbleDictionary): Boolean {
+        if (emulatorBridgeClient?.isEnabled == true) {
+            return emulatorBridgeClient.sendDictionary(watchappUuid, data)
+        }
+        return sendMutex.withLock {
+            val sender = persistentSender ?: runCatching { DefaultPebbleSender(appContext) }.getOrNull()
+                ?.also { persistentSender = it } ?: return@withLock false
+            val watches = activeWatch?.let { listOf(it) }
+            try {
+                val res = sender.sendDataToPebble(watchappUuid, data, watches)
+                res != null && res.values.any { it is TransmissionResult.Success }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Clairvoyance AppMessage send failed", t)
+                runCatching { persistentSender?.close() }
+                persistentSender = null
+                false
+            }
+        }
+    }
+
+    private fun buildSummary(state: ClairvoyanceUiState): PebbleModuleSummary {
+        val hasSource = state.hasApiKey || state.settings.useOsmFallback
+        val ready = state.hasLocationPermission && hasSource
+
+        val (status, label) = when {
+            !state.settings.enabled -> ModuleStatus.PAUSED to "Paused"
+            state.watchActive -> ModuleStatus.SYNCING to "Guiding"
+            !ready -> ModuleStatus.SETUP_REQUIRED to "Setup Required"
+            else -> ModuleStatus.ACTIVE to "Active"
+        }
+
+        val metric = when {
+            !state.settings.enabled -> "Watch routing paused in Core"
+            !state.hasLocationPermission -> "Grant Location permission in Core"
+            !hasSource -> "Add Google Maps API key or enable OSM"
+            state.watchActive -> "${state.visiblePois.size} POIs · ${state.currentSpeedTier.label} (${ClairvoyanceProtocol.formatDistanceImperial(state.searchRadiusMeters)})"
+            else -> "${if (state.hasApiKey) "Google Maps" else "OpenStreetMap"} · Ready"
+        }
+
+        return PebbleModuleSummary(
+            id = MODULE_ID,
+            name = "Clairvoyance",
+            subtitle = "Skyrim HUD Compass & Map Radar",
+            watchappUuid = watchappUuid,
+            status = status,
+            statusLabel = label,
+            detailMetric = metric,
+            isEnabled = state.settings.enabled,
+            isPlaceholder = false,
+        )
+    }
+
+    companion object {
+        const val MODULE_ID = "clairvoyance"
+        private const val TAG = "ClairvoyanceModule"
+    }
+}

@@ -1,0 +1,233 @@
+#include "comm.h"
+#include "poi_store.h"
+#include "protocol.h"
+#include <pebble.h>
+#include <string.h>
+
+#define OUTBOX_CAP 4
+
+typedef struct {
+  uint8_t msg_type;
+  uint8_t retries_left;
+} OutboxItem;
+
+static ClairvoyanceDataCb s_data_cb = NULL;
+static ClairvoyanceHeadingCb s_heading_cb = NULL;
+static OutboxItem s_queue[OUTBOX_CAP];
+static uint8_t s_q_count = 0;
+static bool s_in_flight = false;
+static AppTimer *s_retry_timer = NULL;
+
+static int32_t tuple_to_i32(const Tuple *t) {
+  if (!t) return 0;
+  switch (t->type) {
+    case TUPLE_UINT:
+      if (t->length == 1) return (int32_t)t->value->uint8;
+      if (t->length == 2) return (int32_t)t->value->uint16;
+      return (int32_t)t->value->uint32;
+    case TUPLE_INT:
+      if (t->length == 1) return (int32_t)t->value->int8;
+      if (t->length == 2) return (int32_t)t->value->int16;
+      return t->value->int32;
+    default:
+      return 0;
+  }
+}
+
+static void dispatch_next(void);
+
+static void pop_head(void) {
+  if (s_q_count == 0) return;
+  for (uint8_t i = 0; i + 1 < s_q_count; i++) {
+    s_queue[i] = s_queue[i + 1];
+  }
+  s_q_count--;
+  s_in_flight = false;
+}
+
+static void retry_cb(void *ctx) {
+  (void)ctx;
+  s_retry_timer = NULL;
+  dispatch_next();
+}
+
+static void dispatch_next(void) {
+  if (s_q_count == 0 || s_in_flight || s_retry_timer) return;
+
+  OutboxItem *head = &s_queue[0];
+  DictionaryIterator *iter = NULL;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK || !iter) {
+    if (head->retries_left > 0) {
+      head->retries_left--;
+      s_retry_timer = app_timer_register(60, retry_cb, NULL);
+    } else {
+      pop_head();
+      dispatch_next();
+    }
+    return;
+  }
+
+  dict_write_uint8(iter, KEY_MSG_TYPE, head->msg_type);
+  s_in_flight = true;
+  if (app_message_outbox_send() != APP_MSG_OK) {
+    s_in_flight = false;
+    if (head->retries_left > 0) {
+      head->retries_left--;
+      s_retry_timer = app_timer_register(60, retry_cb, NULL);
+    } else {
+      pop_head();
+      dispatch_next();
+    }
+  }
+}
+
+static void enqueue_msg(uint8_t msg_type, uint8_t retries) {
+  for (uint8_t i = s_in_flight ? 1 : 0; i < s_q_count; i++) {
+    if (s_queue[i].msg_type == msg_type) return;
+  }
+  if (s_q_count >= OUTBOX_CAP) pop_head();
+  s_queue[s_q_count++] = (OutboxItem){ .msg_type = msg_type, .retries_left = retries };
+  dispatch_next();
+}
+
+static void inbox_received_cb(DictionaryIterator *iter, void *context) {
+  (void)context;
+  Tuple *type_t = dict_find(iter, KEY_MSG_TYPE);
+  if (!type_t) return;
+  uint8_t msg_type = (uint8_t)tuple_to_i32(type_t);
+
+  switch (msg_type) {
+    case MSG_P2W_POI_BATCH: {
+      Tuple *decl_t = dict_find(iter, KEY_DECLINATION);
+      Tuple *range_t = dict_find(iter, KEY_RANGE_M);
+      Tuple *tier_t = dict_find(iter, KEY_SPEED_TIER);
+      Tuple *mode_t = dict_find(iter, KEY_HEADING_MODE);
+      if (decl_t || range_t || tier_t || mode_t) {
+        ClairvoyanceState *st = poi_store_get();
+        poi_store_set_state(
+            decl_t ? (int16_t)tuple_to_i32(decl_t) : st->declination_deg,
+            range_t ? (uint16_t)tuple_to_i32(range_t) : st->range_m,
+            tier_t ? (uint8_t)tuple_to_i32(tier_t) : st->speed_tier,
+            mode_t ? (uint8_t)tuple_to_i32(mode_t) : st->heading_mode);
+      }
+      Tuple *batch_t = dict_find(iter, KEY_POI_BATCH);
+      if (batch_t && batch_t->type == TUPLE_BYTE_ARRAY) {
+        poi_store_unpack_batch(batch_t->value->data, batch_t->length);
+      }
+      poi_store_set_status(STATUS_READY, "");
+      if (s_data_cb) s_data_cb();
+      break;
+    }
+
+    case MSG_P2W_STATE: {
+      ClairvoyanceState *st = poi_store_get();
+      Tuple *decl_t = dict_find(iter, KEY_DECLINATION);
+      Tuple *range_t = dict_find(iter, KEY_RANGE_M);
+      Tuple *tier_t = dict_find(iter, KEY_SPEED_TIER);
+      Tuple *mode_t = dict_find(iter, KEY_HEADING_MODE);
+      poi_store_set_state(
+          decl_t ? (int16_t)tuple_to_i32(decl_t) : st->declination_deg,
+          range_t ? (uint16_t)tuple_to_i32(range_t) : st->range_m,
+          tier_t ? (uint8_t)tuple_to_i32(tier_t) : st->speed_tier,
+          mode_t ? (uint8_t)tuple_to_i32(mode_t) : st->heading_mode);
+
+      Tuple *hdg_t = dict_find(iter, KEY_PHONE_HEADING);
+      if (hdg_t) {
+        uint16_t hdg = (uint16_t)((tuple_to_i32(hdg_t) % 360 + 360) % 360);
+        poi_store_set_phone_heading(hdg);
+        if (s_heading_cb) s_heading_cb(hdg);
+      }
+      if (s_data_cb) s_data_cb();
+      break;
+    }
+
+    case MSG_P2W_HEADING: {
+      Tuple *hdg_t = dict_find(iter, KEY_PHONE_HEADING);
+      if (hdg_t) {
+        uint16_t hdg = (uint16_t)((tuple_to_i32(hdg_t) % 360 + 360) % 360);
+        poi_store_set_phone_heading(hdg);
+        if (s_heading_cb) s_heading_cb(hdg);
+      }
+      break;
+    }
+
+    case MSG_P2W_STATUS: {
+      Tuple *st_t = dict_find(iter, KEY_STATUS);
+      Tuple *txt_t = dict_find(iter, KEY_TEXT);
+      uint8_t code = st_t ? (uint8_t)tuple_to_i32(st_t) : STATUS_READY;
+      poi_store_set_status(code, txt_t ? txt_t->value->cstring : "");
+      if (s_data_cb) s_data_cb();
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+static void inbox_dropped_cb(AppMessageResult reason, void *context) {
+  (void)context;
+  APP_LOG(APP_LOG_LEVEL_WARNING, "Clairvoyance inbox dropped: %d", (int)reason);
+}
+
+static void outbox_sent_cb(DictionaryIterator *iter, void *context) {
+  (void)iter;
+  (void)context;
+  pop_head();
+  dispatch_next();
+}
+
+static void outbox_failed_cb(DictionaryIterator *iter, AppMessageResult reason, void *context) {
+  (void)iter;
+  (void)context;
+  (void)reason;
+  s_in_flight = false;
+  if (s_q_count > 0 && s_queue[0].retries_left > 0) {
+    s_queue[0].retries_left--;
+    if (!s_retry_timer) {
+      s_retry_timer = app_timer_register(75, retry_cb, NULL);
+    }
+  } else {
+    pop_head();
+    dispatch_next();
+  }
+}
+
+void comm_init(void) {
+  memset(s_queue, 0, sizeof(s_queue));
+  s_q_count = 0;
+  s_in_flight = false;
+  app_message_register_inbox_received(inbox_received_cb);
+  app_message_register_inbox_dropped(inbox_dropped_cb);
+  app_message_register_outbox_sent(outbox_sent_cb);
+  app_message_register_outbox_failed(outbox_failed_cb);
+  app_message_open(APPMESSAGE_INBOX_SIZE, APPMESSAGE_OUTBOX_SIZE);
+}
+
+void comm_deinit(void) {
+  if (s_retry_timer) {
+    app_timer_cancel(s_retry_timer);
+    s_retry_timer = NULL;
+  }
+  s_q_count = 0;
+  s_in_flight = false;
+  s_data_cb = NULL;
+  s_heading_cb = NULL;
+}
+
+void comm_set_callbacks(ClairvoyanceDataCb data_cb, ClairvoyanceHeadingCb heading_cb) {
+  s_data_cb = data_cb;
+  s_heading_cb = heading_cb;
+}
+
+void comm_send_start(void) {
+  enqueue_msg(MSG_W2P_START, 4);
+}
+
+void comm_send_refresh(void) {
+  enqueue_msg(MSG_W2P_REFRESH, 2);
+}
+
+void comm_send_stop(void) {
+  enqueue_msg(MSG_W2P_STOP, 1);
+}

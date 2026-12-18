@@ -3,7 +3,8 @@ param(
     [string]$Branch = "main",
     [string]$CoreNotes = "RxDev Pebble Core release",
     [string]$KeepebbleNotes = "Keepebble watchapp release",
-    [string]$ShutterbeamNotes = "Shutterbeam watchapp release"
+    [string]$ShutterbeamNotes = "Shutterbeam watchapp release",
+    [string]$ClairvoyanceNotes = "Clairvoyance Skyrim compass release"
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,17 +18,21 @@ if (-not (Test-Path $releasesDir)) {
 $coreApkSource = Join-Path $repoRoot "rxdev-pebble-core\app\build\outputs\apk\release\app-release.apk"
 $keepebblePbwSource = Join-Path $repoRoot "keepebble-app\build\app.pbw"
 $shutterbeamPbwSource = Join-Path $repoRoot "shutterbeam-app\build\app.pbw"
+$clairvoyancePbwSource = Join-Path $repoRoot "clairvoyance-app\build\app.pbw"
 $coreGradlePath = Join-Path $repoRoot "rxdev-pebble-core\app\build.gradle.kts"
 $keepebblePkgPath = Join-Path $repoRoot "keepebble-app\package.json"
 $shutterbeamPkgPath = Join-Path $repoRoot "shutterbeam-app\package.json"
+$clairvoyancePkgPath = Join-Path $repoRoot "clairvoyance-app\package.json"
 
 $requiredFiles = @(
     $coreApkSource,
     $keepebblePbwSource,
     $shutterbeamPbwSource,
+    $clairvoyancePbwSource,
     $coreGradlePath,
     $keepebblePkgPath,
-    $shutterbeamPkgPath
+    $shutterbeamPkgPath,
+    $clairvoyancePkgPath
 )
 
 foreach ($file in $requiredFiles) {
@@ -40,10 +45,12 @@ foreach ($file in $requiredFiles) {
 $coreDest = Join-Path $releasesDir "rxdev-pebble-core.apk"
 $keepebbleDest = Join-Path $releasesDir "keepebble.pbw"
 $shutterbeamDest = Join-Path $releasesDir "shutterbeam.pbw"
+$clairvoyanceDest = Join-Path $releasesDir "clairvoyance.pbw"
 
 Copy-Item -Path $coreApkSource -Destination $coreDest -Force
 Copy-Item -Path $keepebblePbwSource -Destination $keepebbleDest -Force
 Copy-Item -Path $shutterbeamPbwSource -Destination $shutterbeamDest -Force
+Copy-Item -Path $clairvoyancePbwSource -Destination $clairvoyanceDest -Force
 
 $gradleText = Get-Content -Path $coreGradlePath -Raw
 $versionCodeMatch = [regex]::Match($gradleText, 'versionCode\s*=\s*(\d+)')
@@ -58,6 +65,7 @@ $coreVersionName = $versionNameMatch.Groups[1].Value
 
 $keepebblePkg = Get-Content -Path $keepebblePkgPath -Raw | ConvertFrom-Json
 $shutterbeamPkg = Get-Content -Path $shutterbeamPkgPath -Raw | ConvertFrom-Json
+$clairvoyancePkg = Get-Content -Path $clairvoyancePkgPath -Raw | ConvertFrom-Json
 
 function Get-ArtifactMeta([string]$filePath, [string]$fileName) {
     $hash = (Get-FileHash -Algorithm SHA256 -Path $filePath).Hash.ToLowerInvariant()
@@ -73,6 +81,7 @@ function Get-ArtifactMeta([string]$filePath, [string]$fileName) {
 $coreMeta = Get-ArtifactMeta -filePath $coreDest -fileName "rxdev-pebble-core.apk"
 $keepebbleMeta = Get-ArtifactMeta -filePath $keepebbleDest -fileName "keepebble.pbw"
 $shutterbeamMeta = Get-ArtifactMeta -filePath $shutterbeamDest -fileName "shutterbeam.pbw"
+$clairvoyanceMeta = Get-ArtifactMeta -filePath $clairvoyanceDest -fileName "clairvoyance.pbw"
 
 $manifest = [ordered]@{
     schemaVersion = 1
@@ -112,6 +121,18 @@ $manifest = [ordered]@{
             sha256 = $shutterbeamMeta.sha256
             sizeBytes = $shutterbeamMeta.sizeBytes
             notes = $ShutterbeamNotes
+        },
+        [ordered]@{
+            id = "clairvoyance"
+            name = [string]$clairvoyancePkg.pebble.displayName
+            watchappUuid = [string]$clairvoyancePkg.pebble.uuid
+            version = [string]$clairvoyancePkg.version
+            platforms = @($clairvoyancePkg.pebble.targetPlatforms)
+            file = "clairvoyance.pbw"
+            downloadUrl = $clairvoyanceMeta.downloadUrl
+            sha256 = $clairvoyanceMeta.sha256
+            sizeBytes = $clairvoyanceMeta.sizeBytes
+            notes = $ClairvoyanceNotes
         }
     )
 }
@@ -125,3 +146,4 @@ Write-Host "Staged releases in $releasesDir"
 Write-Host "  rxdev-pebble-core.apk v$coreVersionName ($coreVersionCode) sha256=$($coreMeta.sha256)"
 Write-Host "  keepebble.pbw v$($keepebblePkg.version) sha256=$($keepebbleMeta.sha256)"
 Write-Host "  shutterbeam.pbw v$($shutterbeamPkg.version) sha256=$($shutterbeamMeta.sha256)"
+Write-Host "  clairvoyance.pbw v$($clairvoyancePkg.version) sha256=$($clairvoyanceMeta.sha256)"

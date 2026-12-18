@@ -30,3 +30,7 @@ shutterbeam-app/build/
 shutterbeam-app/node_modules/
 shutterbeam-app/.waf*
 shutterbeam-app/.lock-waf*
+clairvoyance-app/build/
+clairvoyance-app/node_modules/
+clairvoyance-app/.waf*
+clairvoyance-app/.lock-waf*

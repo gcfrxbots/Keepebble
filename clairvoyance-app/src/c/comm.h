@@ -1,0 +1,15 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef void (*ClairvoyanceDataCb)(void);
+typedef void (*ClairvoyanceHeadingCb)(uint16_t phone_heading_deg);
+
+void comm_init(void);
+void comm_deinit(void);
+void comm_set_callbacks(ClairvoyanceDataCb data_cb, ClairvoyanceHeadingCb heading_cb);
+
+void comm_send_start(void);
+void comm_send_refresh(void);
+void comm_send_stop(void);

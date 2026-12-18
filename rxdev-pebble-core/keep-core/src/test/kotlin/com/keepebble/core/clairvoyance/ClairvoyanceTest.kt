@@ -281,4 +281,37 @@ class ClairvoyanceTest {
             goodMirror.shutdown()
         }
     }
+
+    @Test
+    fun `selectPrioritizedPois populates full 36 POIs across 12km without starving`() {
+        val widePool = (0 until 45).map { idx ->
+            val bearing = (idx * 17) % 360
+            val dist = 600 + idx * 240
+            val isFood = idx % 3 == 0
+            ClairvoyanceProtocol.NearbyPoi(
+                id = "wide_$idx",
+                name = if (isFood) "Tavern #$idx" else "Shop #$idx",
+                lat = 40.0 + idx * 0.002,
+                lon = -75.0 + idx * 0.002,
+                iconId = if (isFood) 2 else 19,
+                bearingDeg = bearing,
+                distanceMeters = dist,
+                primaryType = if (isFood) "restaurant" else "store",
+                category = if (isFood) ClairvoyanceProtocol.PoiCategory.FOOD else ClairvoyanceProtocol.PoiCategory.STORES,
+            )
+        }
+
+        val picked = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = widePool,
+            maxPois = 36,
+            rangeMeters = 12_000,
+            priorityOrder = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER,
+        )
+
+        assertEquals(36, picked.size)
+        val packed = ClairvoyanceProtocol.packPoiBatch(picked)
+        assertTrue(packed.size <= ClairvoyanceProtocol.MAX_BATCH_BYTES)
+        val unpacked = ClairvoyanceProtocol.unpackPoiBatch(packed)
+        assertEquals(36, unpacked.size)
+    }
 }

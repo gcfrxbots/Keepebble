@@ -15,3 +15,4 @@ void comm_send_refresh(void);
 void comm_send_stop(void);
 void comm_send_set_range(uint16_t range_m);
 void comm_send_set_dest(uint8_t poi_index);
+void comm_send_clear_dest(void);

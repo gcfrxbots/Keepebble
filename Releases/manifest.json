@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T15:22:28Z",
+    "updatedAtUtc":  "2026-12-18T15:42:52Z",
     "core":  {
-                 "versionCode":  8,
-                 "versionName":  "1.7.0",
+                 "versionCode":  9,
+                 "versionName":  "1.8.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "3ecc8332eed4a2be63c44fecf322c122a1ff9c74e576dd348b02715573a7f9ca",
-                 "sizeBytes":  13397094,
-                 "notes":  "v1.7.0: Configurable POI category priority order, active Google Maps Destination sync, and 36-POI protocol"
+                 "sha256":  "9206b14d8e85a6313522777ce03e2678814abed43df69c552ec5badbbdc45df6",
+                 "sizeBytes":  13413478,
+                 "notes":  "v1.8.0: Rich 36-POI wide-range multi-sector selection, parallel Google Places fetch, targeted OSM filter, and hold-to-cancel Maps navigation"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.3.0",
+                          "version":  "1.4.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "b0ca057563928495db0bb149f7f0ff97d2633862aff0ce0b33773875b1096010",
-                          "sizeBytes":  28500,
-                          "notes":  "v1.3.0: \u003c=15% anti-overlap placement, +10% larger icons, wrapped names, 36-POI buffer, exclusive Quest Marker destination, and 3s hold-SELECT Google Maps navigation"
+                          "sha256":  "53968dcde9c75167a4b57518a3400976c1854ca380b74dd48d1bd9bdb59447e6",
+                          "sizeBytes":  29576,
+                          "notes":  "v1.4.0: Centered compass, +10% larger icons, damped 2-stage heading smoothing, crisp vector Skyrim Quest Marker, and 2s hold to start/cancel navigation"
                       }
                   ]
 }

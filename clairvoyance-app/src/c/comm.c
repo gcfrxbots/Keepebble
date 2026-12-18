@@ -248,3 +248,7 @@ void comm_send_set_range(uint16_t range_m) {
 void comm_send_set_dest(uint8_t poi_index) {
   enqueue_msg(MSG_W2P_SET_DEST, poi_index, 3);
 }
+
+void comm_send_clear_dest(void) {
+  enqueue_msg(MSG_W2P_CLEAR_DEST, 0, 3);
+}

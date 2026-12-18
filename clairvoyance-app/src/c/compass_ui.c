@@ -7,7 +7,7 @@
 #define EMERY_W            200
 #define EMERY_H            228
 #define CENTER_X           100
-#define COMPASS_Y          98
+#define COMPASS_Y          114
 #define ATLAS_CELL_SZ      32
 #define ANIM_STEP_MS       33
 #define FOV_HALF_DEG_TENTH 350  // +/- 35 deg visible span (3.0 px/deg)
@@ -16,8 +16,10 @@
 static Layer *s_layer = NULL;
 static GBitmap *s_atlas = NULL;
 static ClairvoyanceDestConfirmCb s_dest_cb = NULL;
+static ClairvoyanceDestCancelCb s_cancel_cb = NULL;
 
 static int32_t s_target_heading_tenth = 0;
+static int32_t s_mid_heading_tenth = 0;
 static int32_t s_display_heading_tenth = 0;
 static uint16_t s_target_range_m = 500;
 static uint16_t s_display_range_m = 500;
@@ -27,13 +29,15 @@ static uint16_t s_range_badge_ticks = 0;
 static int16_t s_focused_poi_idx = -1;
 static bool s_hold_active = false;
 static bool s_hold_completed = false;
+static bool s_hold_is_cancel = false;
 static uint8_t s_hold_poi_idx = 0;
 static uint16_t s_hold_elapsed_ms = 0;
 static uint16_t s_dest_toast_ticks = 0;
+static bool s_dest_toast_canceled = false;
 static bool s_needs_calib_hint = false;
 static AppTimer *s_anim_timer = NULL;
 
-#define DEST_HOLD_TOTAL_MS 3000
+#define DEST_HOLD_TOTAL_MS 2000
 
 static int32_t wrap_tenth(int32_t deg_tenth) {
   int32_t m = deg_tenth % 3600;
@@ -52,14 +56,21 @@ static void anim_timer_cb(void *ctx) {
   s_anim_timer = NULL;
   bool keep_going = false;
 
-  int32_t diff = shortest_arc_tenth(s_target_heading_tenth, s_display_heading_tenth);
-  if (diff >= -2 && diff <= 2) {
+  // Two-stage circular EMA glide eliminates raw compass tremor & jitter
+  int32_t d1 = shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
+  int32_t d2 = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
+  if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3) {
+    s_mid_heading_tenth = s_target_heading_tenth;
     s_display_heading_tenth = s_target_heading_tenth;
   } else {
-    // Smooth exponential approach (~28% per 33ms tick)
-    int32_t step = (diff * 7) / 25;
-    if (step == 0) step = (diff > 0) ? 1 : -1;
-    s_display_heading_tenth = wrap_tenth(s_display_heading_tenth + step);
+    int32_t s1 = (d1 * 11) / 50;
+    if (s1 == 0 && d1 != 0) s1 = (d1 > 0) ? 1 : -1;
+    s_mid_heading_tenth = wrap_tenth(s_mid_heading_tenth + s1);
+
+    int32_t d2_next = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
+    int32_t s2 = (d2_next * 11) / 50;
+    if (s2 == 0 && d2_next != 0) s2 = (d2_next > 0) ? 1 : -1;
+    s_display_heading_tenth = wrap_tenth(s_display_heading_tenth + s2);
     keep_going = true;
   }
 
@@ -96,8 +107,11 @@ static void anim_timer_cb(void *ctx) {
       s_hold_active = false;
       s_hold_completed = true;
       s_dest_toast_ticks = 45;
+      s_dest_toast_canceled = s_hold_is_cancel;
       vibes_double_pulse();
-      if (s_dest_cb) {
+      if (s_hold_is_cancel) {
+        if (s_cancel_cb) s_cancel_cb();
+      } else if (s_dest_cb) {
         s_dest_cb(s_hold_poi_idx);
       }
     }
@@ -115,6 +129,7 @@ void compass_ui_init(Layer *view_layer) {
   s_focused_poi_idx = -1;
   s_hold_active = false;
   s_hold_completed = false;
+  s_hold_is_cancel = false;
   if (!s_atlas) {
     s_atlas = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_POI_ATLAS);
   }
@@ -130,16 +145,27 @@ void compass_ui_deinit(void) {
     s_atlas = NULL;
   }
   s_dest_cb = NULL;
+  s_cancel_cb = NULL;
   s_layer = NULL;
 }
 
-void compass_ui_set_heading(int32_t target_heading_deg, bool needs_calib_hint) {
+void compass_ui_set_heading(int32_t target_heading_tenth, bool needs_calib_hint) {
   s_needs_calib_hint = needs_calib_hint;
-  s_target_heading_tenth = wrap_tenth(target_heading_deg * 10);
-  int32_t diff = shortest_arc_tenth(s_target_heading_tenth, s_display_heading_tenth);
-  if (diff >= -2 && diff <= 2 && s_display_range_m == s_target_range_m &&
+  int32_t wrapped = wrap_tenth(target_heading_tenth);
+  int32_t jitter = shortest_arc_tenth(wrapped, s_target_heading_tenth);
+  if (jitter > -22 && jitter < 22) {
+    // Sub-2.2 deg deadband blends slowly to kill stationary magnetic tremor
+    s_target_heading_tenth = wrap_tenth(s_target_heading_tenth + (jitter / 4));
+  } else {
+    s_target_heading_tenth = wrapped;
+  }
+  int32_t d1 = shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
+  int32_t d2 = shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
+  if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3 &&
+      s_display_range_m == s_target_range_m &&
       s_zoom_anim_step == 0 && s_range_badge_ticks == 0 &&
       !s_hold_active && s_dest_toast_ticks == 0) {
+    s_mid_heading_tenth = s_target_heading_tenth;
     s_display_heading_tenth = s_target_heading_tenth;
     if (s_layer) layer_mark_dirty(s_layer);
   } else if (!s_anim_timer) {
@@ -171,17 +197,20 @@ uint16_t compass_ui_get_target_range(void) {
   return s_target_range_m;
 }
 
-void compass_ui_set_dest_callback(ClairvoyanceDestConfirmCb cb) {
-  s_dest_cb = cb;
+void compass_ui_set_dest_callbacks(ClairvoyanceDestConfirmCb confirm_cb,
+                                   ClairvoyanceDestCancelCb cancel_cb) {
+  s_dest_cb = confirm_cb;
+  s_cancel_cb = cancel_cb;
 }
 
 int16_t compass_ui_get_focused_poi_index(void) {
   return s_focused_poi_idx;
 }
 
-void compass_ui_start_dest_hold(uint8_t poi_idx) {
+void compass_ui_start_dest_hold(uint8_t poi_idx, bool is_cancel) {
   s_hold_active = true;
   s_hold_completed = false;
+  s_hold_is_cancel = is_cancel;
   s_hold_poi_idx = poi_idx;
   s_hold_elapsed_ms = 0;
   if (!s_anim_timer) {
@@ -194,6 +223,7 @@ bool compass_ui_cancel_dest_hold(void) {
   bool was_completed = s_hold_completed;
   s_hold_active = false;
   s_hold_completed = false;
+  s_hold_is_cancel = false;
   s_hold_elapsed_ms = 0;
   if (s_layer) layer_mark_dirty(s_layer);
   return was_completed;
@@ -286,6 +316,68 @@ static void draw_ornate_rule(GContext *ctx, int16_t y, GColor gold, GColor dim) 
   graphics_fill_rect(ctx, GRect(CENTER_X - 2, y - 2, 5, 5), 0, GCornerNone);
 }
 
+static void draw_skyrim_quest_marker(GContext *ctx, int16_t cx, int16_t cy,
+                                     int16_t size, GColor core_color) {
+  int16_t h = size / 2;
+  if (h < 12) h = 12;
+  int16_t rx = (size * 7) / 20;
+  if (rx < 8) rx = 8;
+
+  // Classic Skyrim Quest Gate / Arrowhead silhouette: notched V-top, bold wings, sharp point
+  GPoint outer_pts[6] = {
+    { -rx, -h },
+    { 0, -h + (h / 3) },
+    { rx, -h },
+    { rx, (h / 5) },
+    { 0, h },
+    { -rx, (h / 5) },
+  };
+  GPathInfo outer_info = { .num_points = 6, .points = outer_pts };
+  GPath *outer = gpath_create(&outer_info);
+  if (outer) {
+    gpath_move_to(outer, GPoint(cx, cy));
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    gpath_draw_filled(ctx, outer);
+    gpath_destroy(outer);
+  }
+
+  int16_t ih = h - 3;
+  int16_t irx = rx - 3;
+  GPoint inner_pts[6] = {
+    { -irx, -ih + 1 },
+    { 0, -ih + (ih / 3) + 1 },
+    { irx, -ih + 1 },
+    { irx, (ih / 5) - 1 },
+    { 0, ih - 2 },
+    { -irx, (ih / 5) - 1 },
+  };
+  GPathInfo inner_info = { .num_points = 6, .points = inner_pts };
+  GPath *inner = gpath_create(&inner_info);
+  if (inner) {
+    gpath_move_to(inner, GPoint(cx, cy));
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    gpath_draw_filled(ctx, inner);
+    gpath_destroy(inner);
+  }
+
+  int16_t crx = (irx * 5) / 9;
+  if (crx < 3) crx = 3;
+  GPoint core_pts[4] = {
+    { 0, -ih / 2 + 2 },
+    { crx, -1 },
+    { 0, ih - 6 },
+    { -crx, -1 },
+  };
+  GPathInfo core_info = { .num_points = 4, .points = core_pts };
+  GPath *core = gpath_create(&core_info);
+  if (core) {
+    gpath_move_to(core, GPoint(cx, cy));
+    graphics_context_set_fill_color(ctx, core_color);
+    gpath_draw_filled(ctx, core);
+    gpath_destroy(core);
+  }
+}
+
 static void draw_hold_progress_border(GContext *ctx, GColor color,
                                       uint16_t elapsed_ms, uint16_t total_ms) {
   if (elapsed_ms == 0 || total_ms == 0) return;
@@ -293,12 +385,12 @@ static void draw_hold_progress_border(GContext *ctx, GColor color,
 
   const int16_t x0 = 10;
   const int16_t x1 = EMERY_W - 10;
-  const int16_t y0 = COMPASS_Y - 25;
-  const int16_t y1 = COMPASS_Y + 25;
+  const int16_t y0 = COMPASS_Y - 28;
+  const int16_t y1 = COMPASS_Y + 28;
   const int16_t top_half = CENTER_X - x0;       // 90 px
-  const int16_t side_h = y1 - y0;               // 50 px
+  const int16_t side_h = y1 - y0;               // 56 px
   const int16_t bot_half = CENTER_X - x0;       // 90 px
-  const int32_t arm_max = top_half + side_h + bot_half; // 230 px per side
+  const int32_t arm_max = top_half + side_h + bot_half; // 236 px per side
 
   int32_t len = (arm_max * elapsed_ms) / total_ms;
   graphics_context_set_stroke_color(ctx, color);
@@ -352,8 +444,8 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   // Compass horizontal rail + framing hairlines + end diamond finials + center tick
   graphics_context_set_stroke_color(ctx, rail_light);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_draw_line(ctx, GPoint(14, COMPASS_Y - 25), GPoint(EMERY_W - 14, COMPASS_Y - 25));
-  graphics_draw_line(ctx, GPoint(14, COMPASS_Y + 25), GPoint(EMERY_W - 14, COMPASS_Y + 25));
+  graphics_draw_line(ctx, GPoint(14, COMPASS_Y - 28), GPoint(EMERY_W - 14, COMPASS_Y - 28));
+  graphics_draw_line(ctx, GPoint(14, COMPASS_Y + 28), GPoint(EMERY_W - 14, COMPASS_Y + 28));
 
   graphics_context_set_stroke_color(ctx, rail_dark);
   graphics_context_set_stroke_width(ctx, 2);
@@ -379,16 +471,16 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
 
     graphics_context_set_stroke_color(ctx, is_north ? accent_north : (is_major ? ink : rail_light));
     graphics_context_set_stroke_width(ctx, is_north ? 2 : 1);
-    graphics_draw_line(ctx, GPoint(mx, COMPASS_Y - (is_major ? 29 : 26)), GPoint(mx, COMPASS_Y - 3));
+    graphics_draw_line(ctx, GPoint(mx, COMPASS_Y - (is_major ? 32 : 29)), GPoint(mx, COMPASS_Y - 3));
 
     GColor label_color = is_north ? accent_north : (is_major ? ink : rail_dark);
     graphics_context_set_text_color(ctx, label_color);
     graphics_draw_text(ctx, labels[i], is_major ? major_font : minor_font,
-                       GRect(mx - 18, COMPASS_Y - 47, 36, 16),
+                       GRect(mx - 18, COMPASS_Y - 50, 36, 16),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   }
 
-  // Collect visible candidates, enforcing destination always-on & +10% larger icon sizing (24..48 px)
+  // Collect visible candidates, enforcing destination always-on & +10% larger icon sizing (26..52 px)
   typedef struct {
     uint8_t idx;
     int16_t x;
@@ -417,14 +509,14 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
       // Destination Quest Marker is ALWAYS visible on the compass (pinned at edge if off-FOV)
       int32_t capped = (poi->dist_m < effective_range) ? poi->dist_m : effective_range;
       int32_t close_pct = 100 - (capped * 100) / effective_range;
-      sz = (int16_t)(28 + (close_pct * 20) / 100);
+      sz = (int16_t)(30 + (close_pct * 22) / 100);
       if (delta < -FOV_HALF_DEG_TENTH) {
         px = 18;
-        sz = 32;
+        sz = 34;
         pinned = true;
       } else if (delta > FOV_HALF_DEG_TENTH) {
         px = EMERY_W - 18;
-        sz = 32;
+        sz = 34;
         pinned = true;
       } else {
         int16_t anim_dx = (s_zoom_anim_step > 0)
@@ -439,13 +531,13 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
 
       if (poi->dist_m <= effective_range) {
         int32_t closeness_pct = 100 - ((int32_t)poi->dist_m * 100) / effective_range;
-        sz = (int16_t)(24 + (closeness_pct * 24) / 100);
+        sz = (int16_t)(26 + (closeness_pct * 26) / 100);
       } else {
         int32_t fade_span = effective_range / 4;
         if (fade_span < 50) fade_span = 50;
         int32_t over = (int32_t)poi->dist_m - effective_range;
         if (over >= fade_span) continue;
-        sz = (int16_t)(24 - (over * 16) / fade_span);
+        sz = (int16_t)(26 - (over * 16) / fade_span);
         if (sz < 10) continue;
       }
 
@@ -468,8 +560,7 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     };
   }
 
-  // Sort candidates by priority for anti-overlap admission:
-  // 1) Active Destination first, 2) Lower priority_rank (Food/Fuel/Store > Civic), 3) Closer distance
+  // Sort candidates by priority for anti-overlap admission
   for (uint8_t i = 0; i + 1 < cand_count; i++) {
     for (uint8_t j = i + 1; j < cand_count; j++) {
       const VisiblePoi *a = &cands[i];
@@ -516,7 +607,7 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   int16_t focused_poi_idx = -1;
   int16_t focused_x = CENTER_X;
   int16_t focused_y = COMPASS_Y;
-  int16_t focused_size = 36;
+  int16_t focused_size = 40;
   int32_t best_abs_delta = FOCUS_THRESH_TENTH + 1;
   for (uint8_t i = 0; i < vis_count; i++) {
     if (placed[i].is_pinned) continue;
@@ -530,14 +621,14 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   }
   s_focused_poi_idx = focused_poi_idx;
 
-  // Sort draw order: farthest-to-nearest so closer icons draw on top, with Destination always drawn last on top
+  // Sort draw order: farthest-to-nearest so closer icons draw on top
   for (uint8_t i = 0; i + 1 < vis_count; i++) {
     for (uint8_t j = i + 1; j < vis_count; j++) {
       const VisiblePoi *a = &placed[i];
       const VisiblePoi *b = &placed[j];
       bool swap = false;
       if (a->is_dest != b->is_dest) {
-        swap = a->is_dest; // destination sinks to end so it draws last
+        swap = a->is_dest;
       } else if (st->pois[a->idx].dist_m < st->pois[b->idx].dist_m) {
         swap = true;
       }
@@ -549,23 +640,30 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     }
   }
 
-  // Direct framebuffer blit for all placed icons cleanly in one capture pass
+  // 1) Direct framebuffer blit for standard POI sprites
   if (vis_count > 0 && s_atlas) {
     GBitmap *fb = graphics_capture_frame_buffer(ctx);
     if (fb) {
       uint8_t *fb_data = gbitmap_get_data(fb);
       uint16_t fb_stride = gbitmap_get_bytes_per_row(fb);
       for (uint8_t i = 0; i < vis_count; i++) {
+        if (placed[i].is_dest) continue;
         const ClairvoyancePoi *poi = &st->pois[placed[i].idx];
-        uint8_t draw_icon = poi->is_destination ? ICON_QUEST_MARKER
-            : ((poi->icon_id == ICON_QUEST_MARKER) ? ICON_DEFAULT_LANDMARK : poi->icon_id);
+        uint8_t draw_icon = (poi->icon_id == ICON_QUEST_MARKER) ? ICON_DEFAULT_LANDMARK : poi->icon_id;
         blit_icon_scaled(fb_data, fb_stride, draw_icon, placed[i].x, placed[i].y, placed[i].size);
       }
       graphics_release_frame_buffer(ctx, fb);
     }
   }
 
-  // 3-second Hold-SELECT Destination Confirmation Bar wrapping around the compass
+  // 2) Vector Skyrim Quest Marker drawn crisply ON TOP of compass and other icons
+  for (uint8_t i = 0; i < vis_count; i++) {
+    if (placed[i].is_dest) {
+      draw_skyrim_quest_marker(ctx, placed[i].x, placed[i].y, placed[i].size, accent_north);
+    }
+  }
+
+  // 2-second Hold-SELECT Confirmation Bar wrapping around the compass
   if (s_hold_active) {
     draw_hold_progress_border(ctx, accent_north, s_hold_elapsed_ms, DEST_HOLD_TOTAL_MS);
   }
@@ -584,31 +682,33 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     format_distance_imperial(focused->dist_m, dist_buf, sizeof(dist_buf));
     graphics_context_set_text_color(ctx, ink);
     graphics_draw_text(ctx, dist_buf, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                       GRect(8, 16, EMERY_W - 16, 30),
+                       GRect(8, 20, EMERY_W - 16, 30),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
     size_t nlen = strlen(focused->name);
     GFont title_font = fonts_get_system_font(nlen <= 22 ? FONT_KEY_GOTHIC_24_BOLD : FONT_KEY_GOTHIC_18_BOLD);
     graphics_draw_text(ctx, focused->name, title_font,
-                       GRect(8, 128, EMERY_W - 16, 76),
+                       GRect(8, 148, EMERY_W - 16, 56),
                        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   } else if (st->status_code != STATUS_READY && st->status_text[0] != '\0') {
     graphics_context_set_text_color(ctx, rail_dark);
     graphics_draw_text(ctx, st->status_text, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                       GRect(8, 142, EMERY_W - 16, 48),
+                       GRect(8, 154, EMERY_W - 16, 48),
                        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   }
 
-  // Bottom transient status / range / hold hint
+  // Bottom transient status / range / hold hint (cleanly above bottom ornate rule at EMERY_H - 10)
   if (s_hold_active) {
+    const char *hold_msg = s_hold_is_cancel ? "Hold to Cancel Nav..." : "Hold for Destination...";
     graphics_context_set_text_color(ctx, accent_north);
-    graphics_draw_text(ctx, "Hold for Destination...", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                       GRect(8, EMERY_H - 30, EMERY_W - 16, 18),
+    graphics_draw_text(ctx, hold_msg, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       GRect(8, EMERY_H - 32, EMERY_W - 16, 18),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   } else if (s_dest_toast_ticks > 0) {
+    const char *toast_msg = s_dest_toast_canceled ? "Navigation canceled" : "Destination set!";
     graphics_context_set_text_color(ctx, accent_north);
-    graphics_draw_text(ctx, "Destination set!", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                       GRect(8, EMERY_H - 30, EMERY_W - 16, 18),
+    graphics_draw_text(ctx, toast_msg, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       GRect(8, EMERY_H - 32, EMERY_W - 16, 18),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   } else if (s_range_badge_ticks > 0) {
     char range_val[20];
@@ -617,12 +717,12 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     snprintf(range_msg, sizeof(range_msg), "Range: %s", range_val);
     graphics_context_set_text_color(ctx, accent_bronze);
     graphics_draw_text(ctx, range_msg, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
-                       GRect(12, EMERY_H - 30, EMERY_W - 24, 18),
+                       GRect(12, EMERY_H - 32, EMERY_W - 24, 18),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   } else if (s_needs_calib_hint && st->heading_mode != HEADING_PHONE) {
     graphics_context_set_text_color(ctx, accent_bronze);
     graphics_draw_text(ctx, "Wave wrist", fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                       GRect(12, EMERY_H - 26, EMERY_W - 24, 16),
+                       GRect(12, EMERY_H - 30, EMERY_W - 24, 16),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   }
 }

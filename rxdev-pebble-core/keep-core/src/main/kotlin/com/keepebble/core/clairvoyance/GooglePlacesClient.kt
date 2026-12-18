@@ -1,6 +1,8 @@
 package com.keepebble.core.clairvoyance
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -37,6 +39,7 @@ class GooglePlacesClient(
     private data class NearbySearchRequest(
         val maxResultCount: Int,
         val locationRestriction: LocationRestriction,
+        val includedTypes: List<String>? = null,
     )
 
     @Serializable
@@ -83,6 +86,7 @@ class GooglePlacesClient(
         lon: Double,
         radiusMeters: Int,
         maxResultCount: Int = 20,
+        includedTypes: List<String>? = null,
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanKey = apiKey.trim()
@@ -97,6 +101,7 @@ class GooglePlacesClient(
                         radius = clampedRadius,
                     ),
                 ),
+                includedTypes = includedTypes?.takeIf { it.isNotEmpty() },
             )
             val bodyJson = json.encodeToString(NearbySearchRequest.serializer(), payload)
             val req = Request.Builder()
@@ -146,6 +151,64 @@ class GooglePlacesClient(
         }
     }
 
+    suspend fun searchNearbyGoogleMapsRich(
+        apiKey: String,
+        lat: Double,
+        lon: Double,
+        radiusMeters: Int,
+        maxPois: Int,
+        priorityOrder: List<ClairvoyanceProtocol.PoiCategory>,
+    ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = coroutineScope {
+        if (maxPois <= 16 && radiusMeters <= 1000) {
+            return@coroutineScope searchNearbyGoogleMaps(apiKey, lat, lon, radiusMeters, maxResultCount = 20)
+        }
+        val topTypes = buildList {
+            for (cat in priorityOrder.take(3)) {
+                when (cat) {
+                    ClairvoyanceProtocol.PoiCategory.FOOD -> addAll(listOf("restaurant", "fast_food_restaurant", "cafe", "bar"))
+                    ClairvoyanceProtocol.PoiCategory.FUEL -> addAll(listOf("gas_station", "electric_vehicle_charging_station"))
+                    ClairvoyanceProtocol.PoiCategory.STORES -> addAll(listOf("supermarket", "grocery_store", "convenience_store", "shopping_mall", "pharmacy"))
+                    ClairvoyanceProtocol.PoiCategory.LODGING -> addAll(listOf("hotel", "motel"))
+                    ClairvoyanceProtocol.PoiCategory.ENTERTAINMENT -> addAll(listOf("park", "movie_theater", "museum"))
+                    ClairvoyanceProtocol.PoiCategory.SERVICES -> addAll(listOf("bank", "hospital", "parking"))
+                    ClairvoyanceProtocol.PoiCategory.CIVIC_OTHER -> add("church")
+                }
+            }
+        }.distinct()
+
+        val priorityJob = async {
+            searchNearbyGoogleMaps(
+                apiKey = apiKey,
+                lat = lat,
+                lon = lon,
+                radiusMeters = radiusMeters,
+                maxResultCount = 20,
+                includedTypes = topTypes,
+            )
+        }
+        val generalJob = async {
+            searchNearbyGoogleMaps(
+                apiKey = apiKey,
+                lat = lat,
+                lon = lon,
+                radiusMeters = radiusMeters,
+                maxResultCount = 20,
+                includedTypes = null,
+            )
+        }
+
+        val r1 = priorityJob.await()
+        val r2 = generalJob.await()
+        when {
+            r1.isSuccess || r2.isSuccess -> {
+                val merged = (r1.getOrDefault(emptyList()) + r2.getOrDefault(emptyList()))
+                    .distinctBy { it.id }
+                Result.success(merged)
+            }
+            else -> r2
+        }
+    }
+
     suspend fun searchNearbyOsmOverpass(
         lat: Double,
         lon: Double,
@@ -154,17 +217,19 @@ class GooglePlacesClient(
     ): Result<List<ClairvoyanceProtocol.NearbyPoi>> = withContext(Dispatchers.IO) {
         runCatching {
             val r = radiusMeters.coerceIn(100, 12_000)
+            val nearR = minOf(r, 800)
             val latStr = String.format(java.util.Locale.US, "%.6f", lat)
             val lonStr = String.format(java.util.Locale.US, "%.6f", lon)
             val query = """
-                [out:json][timeout:10];
+                [out:json][timeout:12];
                 (
-                  nwr["name"]["amenity"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["amenity"~"^(restaurant|fast_food|cafe|bar|pub|fuel|charging_station|pharmacy|bank|hospital|clinic|cinema|theatre|ice_cream)$"](around:$r,$latStr,$lonStr);
                   nwr["name"]["shop"](around:$r,$latStr,$lonStr);
-                  nwr["name"]["tourism"](around:$r,$latStr,$lonStr);
-                  nwr["name"]["leisure"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["tourism"~"^(hotel|motel|museum|attraction|theme_park|viewpoint|camp_site)$"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["leisure"~"^(park|fitness_centre|sports_centre|stadium|bowling_alley|swimming_pool|water_park)$"](around:$r,$latStr,$lonStr);
+                  nwr["name"]["amenity"~"^(place_of_worship|school|library|post_office)$"](around:$nearR,$latStr,$lonStr);
                 );
-                out center ${limit.coerceIn(1, 60)};
+                out center ${limit.coerceIn(1, 120)};
             """.trimIndent()
 
             val endpoints = overpassEndpoints ?: if (overpassEndpoint != OVERPASS_URL) {

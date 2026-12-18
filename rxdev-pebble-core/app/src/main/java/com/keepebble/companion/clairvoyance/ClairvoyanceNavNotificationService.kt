@@ -25,7 +25,15 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        activeInstance = this
         syncFromActiveNotifications()
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -66,8 +74,27 @@ class ClairvoyanceNavNotificationService : NotificationListenerService() {
     companion object {
         const val MAPS_PACKAGE = "com.google.android.apps.maps"
 
+        @Volatile
+        private var activeInstance: ClairvoyanceNavNotificationService? = null
+
         private val _navState = MutableStateFlow(MapsNavigationSignal())
         val navState: StateFlow<MapsNavigationSignal> = _navState.asStateFlow()
+
+        fun exitMapsNavigation(): Boolean {
+            val service = activeInstance ?: return false
+            val active = runCatching { service.activeNotifications }.getOrNull().orEmpty()
+            val navSbn = active.firstOrNull {
+                it.packageName == MAPS_PACKAGE && isMapsNavigationNotification(it)
+            } ?: return false
+            val exitAction = navSbn.notification?.actions?.firstOrNull { act ->
+                val label = act.title?.toString()?.lowercase().orEmpty()
+                label.contains("exit") || label.contains("stop")
+            } ?: return false
+            return runCatching {
+                exitAction.actionIntent?.send()
+                true
+            }.getOrDefault(false)
+        }
 
         fun isServiceEnabled(context: Context): Boolean {
             val flat = Settings.Secure.getString(

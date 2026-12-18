@@ -196,9 +196,13 @@ class ClairvoyanceModule(
         }
     }
 
-    fun clearDestination() {
-        if (activeDestination == null) return
+    fun clearDestination(exitMaps: Boolean = true) {
+        val hadDest = activeDestination != null
         activeDestination = null
+        if (exitMaps) {
+            ClairvoyanceNavNotificationService.exitMapsNavigation()
+        }
+        if (!hadDest) return
         _uiState.update { it.copy(activeDestinationName = null) }
         scope.launch {
             applyCurrentSelectionAndSend()
@@ -265,6 +269,7 @@ class ClairvoyanceModule(
                     setDestination(target.name, target.lat, target.lon, launchMaps = true)
                 }
             }
+            ClairvoyanceProtocol.MSG_W2P_CLEAR_DEST -> clearDestination(exitMaps = true)
         }
     }
 
@@ -581,12 +586,13 @@ class ClairvoyanceModule(
 
         if (!apiKey.isNullOrBlank()) {
             sourceLabel = "Google Maps"
-            result = placesClient.searchNearbyGoogleMaps(
+            result = placesClient.searchNearbyGoogleMapsRich(
                 apiKey = apiKey,
                 lat = location.latitude,
                 lon = location.longitude,
                 radiusMeters = radius,
-                maxResultCount = 20,
+                maxPois = settings.maxPois,
+                priorityOrder = settings.resolvedPriorityOrder(),
             )
         } else if (settings.useOsmFallback) {
             sourceLabel = "OpenStreetMap"
@@ -594,7 +600,7 @@ class ClairvoyanceModule(
                 lat = location.latitude,
                 lon = location.longitude,
                 radiusMeters = radius,
-                limit = 50,
+                limit = 100,
             )
         } else {
             sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
@@ -609,8 +615,14 @@ class ClairvoyanceModule(
 
         result.onSuccess { candidates ->
             lastFetchedRadiusMeters = radius
-            cachedCandidates = candidates
-            val relativeCandidates = ClairvoyanceProtocol.recalculateRelative(candidates, location.latitude, location.longitude)
+            // Merge new places with existing nearby cached places so wide zoom retains close places too
+            val existingRel = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, location.latitude, location.longitude)
+                .filter { it.distanceMeters <= 15_000 }
+            val newRel = ClairvoyanceProtocol.recalculateRelative(candidates, location.latitude, location.longitude)
+            val relativeCandidates = (newRel + existingRel)
+                .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
+                .take(120)
+            cachedCandidates = relativeCandidates
             val destPoi = buildDestinationPoi(location.latitude, location.longitude)
             val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
                 candidates = relativeCandidates,

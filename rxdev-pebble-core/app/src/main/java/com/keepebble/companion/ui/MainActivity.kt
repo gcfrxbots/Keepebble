@@ -3062,7 +3062,7 @@ private fun ClairvoyanceScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Hold SELECT for 3 seconds on any centered location on your watch to navigate in Google Maps. Enable Notification Access to mirror active Google Maps routes onto the Quest Marker automatically.",
+                            "Hold SELECT for 2 seconds on any centered location on your watch to navigate in Google Maps, or hold SELECT on Destination to cancel navigation. Enable Notification Access to mirror active Google Maps routes onto the Quest Marker automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = RxTextSecondary,
                         )

@@ -37,6 +37,7 @@ object ClairvoyanceProtocol {
     const val MSG_W2P_STOP: UByte = 3u
     const val MSG_W2P_SET_RANGE: UByte = 4u
     const val MSG_W2P_SET_DEST: UByte = 5u
+    const val MSG_W2P_CLEAR_DEST: UByte = 6u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_POI_BATCH: UByte = 10u
@@ -61,8 +62,8 @@ object ClairvoyanceProtocol {
     const val POI_FLAG_DESTINATION = 0x80
 
     const val MAX_POIS_PROTOCOL = 36
-    const val MAX_POI_NAME_BYTES = 44
-    const val MAX_BATCH_BYTES = 1150
+    const val MAX_POI_NAME_BYTES = 36
+    const val MAX_BATCH_BYTES = 1280
 
     enum class PoiCategory(
         val id: String,
@@ -264,7 +265,7 @@ object ClairvoyanceProtocol {
         }
 
         val rankLookup = priorityOrder.withIndex().associate { it.value to it.index }
-        val ranked = candidates
+        val normalized = candidates
             .asSequence()
             .filter { !it.isDestination }
             .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
@@ -279,18 +280,66 @@ object ClairvoyanceProtocol {
                     isDestination = false,
                 )
             }
-            .filter { poi ->
-                val allowedDist = (safeRange * maxRangeFractionForRank(poi.priorityRank)).roundToInt().coerceAtLeast(100)
-                poi.distanceMeters <= allowedDist
-            }
-            .sortedBy { poi ->
-                val normDist = (poi.distanceMeters.toDouble() / safeRange.toDouble()).coerceIn(0.0, 2.0)
-                poi.priorityRank * 1.15 + normDist
-            }
-            .take(remainingCap)
             .toList()
 
-        return if (destEntry != null) listOf(destEntry) + ranked else ranked
+        val preferred = normalized.filter { poi ->
+            val allowedDist = (safeRange * maxRangeFractionForRank(poi.priorityRank)).roundToInt().coerceAtLeast(100)
+            poi.distanceMeters <= allowedDist
+        }
+
+        val picked = ArrayList<NearbyPoi>(remainingCap)
+        val pickedIds = HashSet<String>(remainingCap)
+
+        // Distribute preferred picks across 12 compass sectors so all directions stay populated
+        val sectorBuckets = Array<ArrayDeque<NearbyPoi>>(12) { ArrayDeque() }
+        preferred.sortedBy { poi ->
+            val normDist = (poi.distanceMeters.toDouble() / safeRange.toDouble()).coerceIn(0.0, 2.0)
+            poi.priorityRank * 1.15 + normDist
+        }.forEach { poi ->
+            val sec = ((poi.bearingDeg % 360 + 360) % 360) / 30
+            sectorBuckets[sec].addLast(poi)
+        }
+        while (picked.size < remainingCap) {
+            var addedAny = false
+            for (sec in 0 until 12) {
+                if (picked.size >= remainingCap) break
+                val q = sectorBuckets[sec]
+                while (q.isNotEmpty()) {
+                    val cand = q.removeFirst()
+                    if (pickedIds.add(cand.id)) {
+                        picked.add(cand)
+                        addedAny = true
+                        break
+                    }
+                }
+            }
+            if (!addedAny) break
+        }
+
+        // Backfill from high/medium-priority candidates (ranks 0..4) anywhere inside full range
+        // while keeping bottom-priority items (e.g. churches/cemeteries, rank >= 5) strictly closeby.
+        if (picked.size < remainingCap) {
+            val overflow = normalized
+                .asSequence()
+                .filter {
+                    it.distanceMeters <= safeRange &&
+                        it.priorityRank <= 4 &&
+                        !pickedIds.contains(it.id)
+                }
+                .sortedWith(
+                    compareBy<NearbyPoi> { it.priorityRank }
+                        .thenBy { it.distanceMeters },
+                )
+                .toList()
+            for (cand in overflow) {
+                if (picked.size >= remainingCap) break
+                if (pickedIds.add(cand.id)) {
+                    picked.add(cand)
+                }
+            }
+        }
+
+        return if (destEntry != null) listOf(destEntry) + picked else picked
     }
 
     fun selectRandomPois(

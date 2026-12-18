@@ -12,6 +12,8 @@ static const uint16_t k_range_steps[] = { 150, 400, 800, 1600, 3200, 6400, 12000
 static bool s_manual_zoom = false;
 static time_t s_select_down_sec = 0;
 static uint16_t s_select_down_ms = 0;
+static int32_t s_raw_filt_tenth = 0;
+static bool s_has_raw_filt = false;
 
 static void trigger_soft_tick_vibe(void) {
   static const uint32_t segs[] = { 15 };
@@ -56,7 +58,22 @@ static void compass_heading_cb(CompassHeadingData heading) {
   if (true_deg < 0) true_deg += 360;
 
   bool invalid = (heading.compass_status == CompassStatusDataInvalid);
-  compass_ui_set_heading(true_deg, invalid);
+  int32_t raw_tenth = true_deg * 10;
+  if (!s_has_raw_filt) {
+    s_raw_filt_tenth = raw_tenth;
+    s_has_raw_filt = true;
+  } else {
+    int32_t diff = raw_tenth - s_raw_filt_tenth;
+    if (diff > 1800) diff -= 3600;
+    if (diff < -1800) diff += 3600;
+    int32_t abs_diff = (diff < 0) ? -diff : diff;
+    // Heavy filter (1/6) for < 4 deg tremors, fast response (1/2) on intentional turns
+    int32_t step = (abs_diff >= 120) ? (diff / 2) : ((abs_diff >= 40) ? (diff / 3) : (diff / 6));
+    if (step == 0 && diff != 0) step = (diff > 0) ? 1 : -1;
+    s_raw_filt_tenth = (s_raw_filt_tenth + step) % 3600;
+    if (s_raw_filt_tenth < 0) s_raw_filt_tenth += 3600;
+  }
+  compass_ui_set_heading(s_raw_filt_tenth, invalid);
 }
 
 static void on_phone_data_cb(void) {
@@ -65,7 +82,7 @@ static void on_phone_data_cb(void) {
     compass_ui_sync_range(st->range_m);
   }
   if (use_phone_heading(st)) {
-    compass_ui_set_heading(st->phone_heading_deg, false);
+    compass_ui_set_heading((int32_t)st->phone_heading_deg * 10, false);
   }
   if (s_canvas_layer) layer_mark_dirty(s_canvas_layer);
 }
@@ -73,12 +90,16 @@ static void on_phone_data_cb(void) {
 static void on_phone_heading_cb(uint16_t phone_heading_deg) {
   ClairvoyanceState *st = poi_store_get();
   if (use_phone_heading(st)) {
-    compass_ui_set_heading(phone_heading_deg, false);
+    compass_ui_set_heading((int32_t)phone_heading_deg * 10, false);
   }
 }
 
 static void on_dest_confirmed_cb(uint8_t poi_idx) {
   comm_send_set_dest(poi_idx);
+}
+
+static void on_dest_canceled_cb(void) {
+  comm_send_clear_dest();
 }
 
 static void select_down_cb(ClickRecognizerRef recognizer, void *context) {
@@ -88,8 +109,8 @@ static void select_down_cb(ClickRecognizerRef recognizer, void *context) {
   int16_t focused = compass_ui_get_focused_poi_index();
   if (focused >= 0) {
     const ClairvoyanceState *st = poi_store_get();
-    if (focused < st->poi_count && !st->pois[focused].is_destination) {
-      compass_ui_start_dest_hold((uint8_t)focused);
+    if (focused < st->poi_count) {
+      compass_ui_start_dest_hold((uint8_t)focused, st->pois[focused].is_destination);
     }
   }
 }
@@ -161,7 +182,7 @@ static void window_load(Window *window) {
   layer_set_update_proc(s_canvas_layer, compass_ui_draw);
   layer_add_child(root, s_canvas_layer);
   compass_ui_init(s_canvas_layer);
-  compass_ui_set_dest_callback(on_dest_confirmed_cb);
+  compass_ui_set_dest_callbacks(on_dest_confirmed_cb, on_dest_canceled_cb);
 }
 
 static void window_unload(Window *window) {
@@ -178,7 +199,7 @@ static void init(void) {
   comm_init();
   comm_set_callbacks(on_phone_data_cb, on_phone_heading_cb);
 
-  compass_service_set_heading_filter(TRIG_MAX_ANGLE / 360);
+  compass_service_set_heading_filter(TRIG_MAX_ANGLE / 180);
   compass_service_subscribe(compass_heading_cb);
 
   s_window = window_create();

@@ -10,6 +10,8 @@ static Layer *s_canvas_layer = NULL;
 static const uint16_t k_range_steps[] = { 150, 400, 800, 1600, 3200, 6400, 12000 };
 #define NUM_RANGE_STEPS ((int)(sizeof(k_range_steps) / sizeof(k_range_steps[0])))
 static bool s_manual_zoom = false;
+static time_t s_select_down_sec = 0;
+static uint16_t s_select_down_ms = 0;
 
 static void trigger_soft_tick_vibe(void) {
   static const uint32_t segs[] = { 15 };
@@ -75,11 +77,38 @@ static void on_phone_heading_cb(uint16_t phone_heading_deg) {
   }
 }
 
-static void select_click_cb(ClickRecognizerRef recognizer, void *context) {
+static void on_dest_confirmed_cb(uint8_t poi_idx) {
+  comm_send_set_dest(poi_idx);
+}
+
+static void select_down_cb(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   (void)context;
-  vibes_short_pulse();
-  comm_send_refresh();
+  time_ms(&s_select_down_sec, &s_select_down_ms);
+  int16_t focused = compass_ui_get_focused_poi_index();
+  if (focused >= 0) {
+    const ClairvoyanceState *st = poi_store_get();
+    if (focused < st->poi_count && !st->pois[focused].is_destination) {
+      compass_ui_start_dest_hold((uint8_t)focused);
+    }
+  }
+}
+
+static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
+  (void)recognizer;
+  (void)context;
+  bool completed = compass_ui_cancel_dest_hold();
+  if (completed) {
+    return;
+  }
+  time_t up_sec = 0;
+  uint16_t up_ms = 0;
+  time_ms(&up_sec, &up_ms);
+  int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
+  if (elapsed_ms < 500) {
+    vibes_short_pulse();
+    comm_send_refresh();
+  }
 }
 
 static void up_click_cb(ClickRecognizerRef recognizer, void *context) {
@@ -120,7 +149,7 @@ static void back_click_cb(ClickRecognizerRef recognizer, void *context) {
 static void click_config_provider(void *context) {
   (void)context;
   window_single_click_subscribe(BUTTON_ID_UP, up_click_cb);
-  window_single_click_subscribe(BUTTON_ID_SELECT, select_click_cb);
+  window_raw_click_subscribe(BUTTON_ID_SELECT, select_down_cb, select_up_cb, NULL);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click_cb);
   window_single_click_subscribe(BUTTON_ID_BACK, back_click_cb);
 }
@@ -132,6 +161,7 @@ static void window_load(Window *window) {
   layer_set_update_proc(s_canvas_layer, compass_ui_draw);
   layer_add_child(root, s_canvas_layer);
   compass_ui_init(s_canvas_layer);
+  compass_ui_set_dest_callback(on_dest_confirmed_cb);
 }
 
 static void window_unload(Window *window) {

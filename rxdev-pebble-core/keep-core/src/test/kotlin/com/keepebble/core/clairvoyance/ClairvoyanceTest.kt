@@ -61,7 +61,8 @@ class ClairvoyanceTest {
         assertEquals(40, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("pizza_restaurant"))
         assertEquals(43, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("bank"))
         assertEquals(63, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("historical_landmark"))
-        assertEquals(0, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("unknown_xyz"))
+        assertEquals(ClairvoyanceProtocol.ICON_DEFAULT_LANDMARK, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("unknown_xyz"))
+        assertEquals(63, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("cemetery"))
     }
 
     @Test
@@ -89,10 +90,76 @@ class ClairvoyanceTest {
         for (i in picked.indices) {
             assertEquals(picked[i].bearingDeg, unpacked[i].bearingDeg)
             assertEquals(picked[i].distanceMeters, unpacked[i].distanceMeters)
-            assertEquals(picked[i].iconId, unpacked[i].iconId)
+            val expectedIcon = if (picked[i].iconId == 0) ClairvoyanceProtocol.ICON_DEFAULT_LANDMARK else picked[i].iconId
+            assertEquals(expectedIcon, unpacked[i].iconId)
             assertTrue(picked[i].name.startsWith(unpacked[i].name))
             assertTrue(unpacked[i].name.toByteArray(Charsets.UTF_8).size <= ClairvoyanceProtocol.MAX_POI_NAME_BYTES)
         }
+    }
+
+    @Test
+    fun `selectPrioritizedPois gates low-priority POIs at distance and preserves Destination Quest Marker`() {
+        val churchFar = ClairvoyanceProtocol.NearbyPoi(
+            id = "church_far",
+            name = "Old Parish Church",
+            lat = 40.005,
+            lon = -75.0,
+            iconId = 62,
+            bearingDeg = 10,
+            distanceMeters = 900,
+            primaryType = "church",
+            category = ClairvoyanceProtocol.PoiCategory.CIVIC_OTHER,
+        )
+        val churchNear = churchFar.copy(
+            id = "church_near",
+            name = "Chapel Close",
+            distanceMeters = 120,
+        )
+        val dinerFar = ClairvoyanceProtocol.NearbyPoi(
+            id = "food_far",
+            name = "Highway Diner",
+            lat = 40.008,
+            lon = -75.0,
+            iconId = 2,
+            bearingDeg = 90,
+            distanceMeters = 950,
+            primaryType = "restaurant",
+            category = ClairvoyanceProtocol.PoiCategory.FOOD,
+        )
+        val dest = ClairvoyanceProtocol.NearbyPoi(
+            id = "dest_1",
+            name = "Home Base",
+            lat = 40.05,
+            lon = -75.0,
+            iconId = 27,
+            bearingDeg = 200,
+            distanceMeters = 6000,
+            isDestination = true,
+        )
+
+        val picked = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = listOf(churchFar, churchNear, dinerFar),
+            maxPois = 10,
+            rangeMeters = 1000,
+            priorityOrder = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER,
+            destination = dest,
+        )
+
+        assertEquals(3, picked.size)
+        assertTrue(picked[0].isDestination)
+        assertEquals("Destination", picked[0].name)
+        assertEquals(ClairvoyanceProtocol.ICON_QUEST_MARKER, picked[0].iconId)
+        assertTrue(picked.any { it.id == "food_far" })
+        assertTrue(picked.any { it.id == "church_near" })
+        assertTrue(picked.none { it.id == "church_far" })
+
+        val packed = ClairvoyanceProtocol.packPoiBatch(picked)
+        val unpacked = ClairvoyanceProtocol.unpackPoiBatch(packed)
+        assertEquals(3, unpacked.size)
+        assertTrue(unpacked[0].isDestination)
+        assertEquals("Destination", unpacked[0].name)
+        assertEquals(ClairvoyanceProtocol.ICON_QUEST_MARKER, unpacked[0].iconId)
+        assertEquals(false, unpacked[1].isDestination)
     }
 
     @Test

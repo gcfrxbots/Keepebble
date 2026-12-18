@@ -29,12 +29,14 @@ object ClairvoyanceProtocol {
     const val KEY_STATUS: UInt = 8u
     const val KEY_TEXT: UInt = 9u
     const val KEY_MAX_POIS: UInt = 10u
+    const val KEY_POI_INDEX: UInt = 11u
 
     // Watch -> Phone opcodes
     const val MSG_W2P_START: UByte = 1u
     const val MSG_W2P_REFRESH: UByte = 2u
     const val MSG_W2P_STOP: UByte = 3u
     const val MSG_W2P_SET_RANGE: UByte = 4u
+    const val MSG_W2P_SET_DEST: UByte = 5u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_POI_BATCH: UByte = 10u
@@ -54,9 +56,34 @@ object ClairvoyanceProtocol {
     const val STATUS_NEEDS_API_KEY: UByte = 3u
     const val STATUS_ERROR: UByte = 4u
 
-    const val MAX_POIS_PROTOCOL = 16
-    const val MAX_POI_NAME_BYTES = 24
-    const val MAX_BATCH_BYTES = 560
+    const val ICON_QUEST_MARKER = 0
+    const val ICON_DEFAULT_LANDMARK = 63
+    const val POI_FLAG_DESTINATION = 0x80
+
+    const val MAX_POIS_PROTOCOL = 36
+    const val MAX_POI_NAME_BYTES = 44
+    const val MAX_BATCH_BYTES = 1150
+
+    enum class PoiCategory(
+        val id: String,
+        val displayName: String,
+        val examples: String,
+    ) {
+        FOOD("food", "Food & Drink", "Restaurants, cafes, fast food, bars"),
+        FUEL("fuel", "Gas & Auto", "Gas stations, EV chargers, auto care"),
+        STORES("stores", "Stores & Shopping", "Groceries, pharmacies, retail, malls"),
+        LODGING("lodging", "Hotels & Lodging", "Hotels, motels, resorts"),
+        ENTERTAINMENT("entertainment", "Parks & Fun", "Parks, movies, gyms, museums, trails"),
+        SERVICES("services", "Services & Transit", "Banks, hospitals, parking, transit"),
+        CIVIC_OTHER("civic", "Civic, Worship & Other", "Churches, cemeteries, schools, gov"),
+        ;
+
+        companion object {
+            val DEFAULT_ORDER: List<PoiCategory> = entries
+
+            fun fromId(id: String): PoiCategory? = entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
+        }
+    }
 
     enum class SpeedTier(
         val code: UByte,
@@ -88,6 +115,9 @@ object ClairvoyanceProtocol {
         val bearingDeg: Int,
         val distanceMeters: Int,
         val primaryType: String = "",
+        val category: PoiCategory = PoiCategory.CIVIC_OTHER,
+        val priorityRank: Int = 6,
+        val isDestination: Boolean = false,
     )
 
     private const val EARTH_RADIUS_METERS = 6_371_000.0
@@ -133,6 +163,136 @@ object ClairvoyanceProtocol {
         return String.format(Locale.US, "%.1f mi", miles)
     }
 
+    fun maxRangeFractionForRank(rank: Int): Double = when (rank.coerceIn(0, 6)) {
+        0 -> 1.00
+        1 -> 0.90
+        2 -> 0.80
+        3 -> 0.65
+        4 -> 0.50
+        5 -> 0.35
+        else -> 0.20
+    }
+
+    fun classifyCategory(
+        primaryType: String?,
+        types: List<String> = emptyList(),
+        iconId: Int = -1,
+    ): PoiCategory {
+        val tokens = buildList {
+            if (!primaryType.isNullOrBlank()) add(primaryType.lowercase(Locale.US))
+            for (t in types) {
+                if (t.isNotBlank()) add(t.lowercase(Locale.US))
+            }
+        }
+        for (t in tokens) {
+            when {
+                t.contains("restaurant") || t.contains("food") || t.contains("pizza") ||
+                    t.contains("burger") || t.contains("cafe") || t.contains("coffee") ||
+                    t.contains("tea") || t.contains("bar") || t.contains("pub") ||
+                    t.contains("bakery") || t.contains("ice_cream") || t.contains("dessert") ||
+                    t.contains("breakfast") || t.contains("brunch") || t.contains("diner") ||
+                    t.contains("winery") || t.contains("brewery") || t.contains("takeaway") ||
+                    t.contains("delivery") -> return PoiCategory.FOOD
+                t.contains("gas") || t.contains("fuel") || t.contains("charging") ||
+                    t.contains("car_wash") || t.contains("car_repair") || t.contains("mechanic") ||
+                    t.contains("auto_parts") -> return PoiCategory.FUEL
+                t.contains("supermarket") || t.contains("grocery") || t.contains("convenience") ||
+                    t.contains("pharmacy") || t.contains("drugstore") || t.contains("store") ||
+                    t.contains("shop") || t.contains("mall") || t.contains("market") ||
+                    t.contains("clothing") || t.contains("apparel") || t.contains("shoe") ||
+                    t.contains("hardware") || t.contains("book_store") || t.contains("pet_store") ->
+                    return PoiCategory.STORES
+                t.contains("hotel") || t.contains("motel") || t.contains("lodging") ||
+                    t.contains("resort") || t.contains("bed_and_breakfast") || t.contains("hostel") ->
+                    return PoiCategory.LODGING
+                t.contains("park") || t.contains("museum") || t.contains("gallery") ||
+                    t.contains("movie") || t.contains("cinema") || t.contains("amusement") ||
+                    t.contains("theme_park") || t.contains("gym") || t.contains("fitness") ||
+                    t.contains("stadium") || t.contains("arena") || t.contains("bowling") ||
+                    t.contains("pool") || t.contains("swim") || t.contains("beach") ||
+                    t.contains("camp") || t.contains("hik") || t.contains("trail") ||
+                    t.contains("night_club") || t.contains("concert") || t.contains("theater") ||
+                    t.contains("tourist_attraction") -> return PoiCategory.ENTERTAINMENT
+                t.contains("bank") || t.contains("atm") || t.contains("hospital") ||
+                    t.contains("clinic") || t.contains("doctor") || t.contains("dentist") ||
+                    t.contains("parking") || t.contains("airport") || t.contains("train") ||
+                    t.contains("subway") || t.contains("rail") || t.contains("bus") ||
+                    t.contains("transit") || t.contains("ferry") || t.contains("marina") ||
+                    t.contains("post_office") || t.contains("police") || t.contains("fire_station") ||
+                    t.contains("laundry") || t.contains("hair") || t.contains("barber") ||
+                    t.contains("beauty") || t.contains("spa") || t.contains("car_rental") ||
+                    t.contains("car_dealer") || t.contains("library") -> return PoiCategory.SERVICES
+                t.contains("church") || t.contains("worship") || t.contains("mosque") ||
+                    t.contains("temple") || t.contains("synagogue") || t.contains("cemetery") ||
+                    t.contains("grave_yard") || t.contains("funeral") || t.contains("school") ||
+                    t.contains("university") || t.contains("college") || t.contains("courthouse") ||
+                    t.contains("government") -> return PoiCategory.CIVIC_OTHER
+            }
+        }
+        return when (iconId) {
+            in 2..8, in 40..42 -> PoiCategory.FOOD
+            28, 30, 35, 37 -> PoiCategory.FUEL
+            18, 19, 21, 23, 24, 25, 26, 38, 56 -> PoiCategory.STORES
+            27 -> PoiCategory.LODGING
+            9, 10, 11, 12, 13, 14, 15, 17, 53, 54, 55, 57, 58, 59, 60 -> PoiCategory.ENTERTAINMENT
+            16, 20, 22, 29, 31, 32, 33, 36, 39, 43, 44, 45, 46, 48, 49, 50, 51, 52 -> PoiCategory.SERVICES
+            else -> PoiCategory.CIVIC_OTHER
+        }
+    }
+
+    fun selectPrioritizedPois(
+        candidates: List<NearbyPoi>,
+        maxPois: Int,
+        rangeMeters: Int,
+        priorityOrder: List<PoiCategory> = PoiCategory.DEFAULT_ORDER,
+        destination: NearbyPoi? = null,
+    ): List<NearbyPoi> {
+        val cap = maxPois.coerceIn(0, MAX_POIS_PROTOCOL)
+        if (cap == 0) return emptyList()
+
+        val safeRange = rangeMeters.coerceAtLeast(100)
+        val destEntry = destination?.copy(
+            name = "Destination",
+            iconId = ICON_QUEST_MARKER,
+            priorityRank = 0,
+            isDestination = true,
+        )
+
+        val remainingCap = if (destEntry != null) cap - 1 else cap
+        if (remainingCap <= 0 || candidates.isEmpty()) {
+            return listOfNotNull(destEntry)
+        }
+
+        val rankLookup = priorityOrder.withIndex().associate { it.value to it.index }
+        val ranked = candidates
+            .asSequence()
+            .filter { !it.isDestination }
+            .distinctBy { it.id.ifBlank { "${it.name}:${it.lat}:${it.lon}" } }
+            .map { poi ->
+                val safeIcon = if (poi.iconId == ICON_QUEST_MARKER) ICON_DEFAULT_LANDMARK else poi.iconId.coerceIn(1, 63)
+                val cat = if (poi.primaryType.isNotBlank()) classifyCategory(poi.primaryType, emptyList(), safeIcon) else poi.category
+                val rank = (rankLookup[cat] ?: 6).coerceIn(0, 6)
+                poi.copy(
+                    iconId = safeIcon,
+                    category = cat,
+                    priorityRank = rank,
+                    isDestination = false,
+                )
+            }
+            .filter { poi ->
+                val allowedDist = (safeRange * maxRangeFractionForRank(poi.priorityRank)).roundToInt().coerceAtLeast(100)
+                poi.distanceMeters <= allowedDist
+            }
+            .sortedBy { poi ->
+                val normDist = (poi.distanceMeters.toDouble() / safeRange.toDouble()).coerceIn(0.0, 2.0)
+                poi.priorityRank * 1.15 + normDist
+            }
+            .take(remainingCap)
+            .toList()
+
+        return if (destEntry != null) listOf(destEntry) + ranked else ranked
+    }
+
     fun selectRandomPois(
         candidates: List<NearbyPoi>,
         maxPois: Int,
@@ -156,8 +316,9 @@ object ClairvoyanceProtocol {
     }
 
     /**
-     * Packs up to 16 POIs cleanly into a compact binary AppMessage byte array:
-     * `[count:uint8]`, then `[bearing:uint16LE, distM:uint16LE, iconId:uint8, nameLen:uint8, utf8...]`.
+     * Packs up to 36 POIs cleanly into a compact binary AppMessage byte array:
+     * `[count:uint8]`, then `[bearing:uint16LE, distM:uint16LE, iconId:uint8, meta:uint8, nameLen:uint8, utf8...]`.
+     * `meta`: bit 7 = destination flag (`0x80`), lower 4 bits = priorityRank (`0..6`).
      */
     fun packPoiBatch(pois: List<NearbyPoi>, maxBytes: Int = MAX_BATCH_BYTES): ByteArray {
         val capped = pois.take(MAX_POIS_PROTOCOL)
@@ -165,14 +326,25 @@ object ClairvoyanceProtocol {
         var usedBytes = 1
 
         for (poi in capped) {
-            val cleanName = truncateUtf8(poi.name.trim().ifEmpty { "Unknown" }, MAX_POI_NAME_BYTES)
+            val cleanName = if (poi.isDestination) {
+                "Destination"
+            } else {
+                truncateUtf8(poi.name.trim().ifEmpty { "Unknown" }, MAX_POI_NAME_BYTES)
+            }
             val nameBytes = cleanName.toByteArray(Charsets.UTF_8)
-            val recordLen = 6 + nameBytes.size
+            val recordLen = 7 + nameBytes.size
             if (usedBytes + recordLen > maxBytes) break
 
             val bearing = poi.bearingDeg.mod(360)
             val dist = poi.distanceMeters.coerceIn(0, 65535)
-            val iconId = poi.iconId.coerceIn(0, 63)
+            val iconId = if (poi.isDestination) {
+                ICON_QUEST_MARKER
+            } else if (poi.iconId == ICON_QUEST_MARKER) {
+                ICON_DEFAULT_LANDMARK
+            } else {
+                poi.iconId.coerceIn(1, 63)
+            }
+            val meta = (poi.priorityRank.coerceIn(0, 15)) or (if (poi.isDestination) POI_FLAG_DESTINATION else 0)
 
             val rec = ByteArray(recordLen)
             rec[0] = (bearing and 0xFF).toByte()
@@ -180,8 +352,9 @@ object ClairvoyanceProtocol {
             rec[2] = (dist and 0xFF).toByte()
             rec[3] = ((dist ushr 8) and 0xFF).toByte()
             rec[4] = (iconId and 0xFF).toByte()
-            rec[5] = (nameBytes.size and 0xFF).toByte()
-            System.arraycopy(nameBytes, 0, rec, 6, nameBytes.size)
+            rec[5] = (meta and 0xFF).toByte()
+            rec[6] = (nameBytes.size and 0xFF).toByte()
+            System.arraycopy(nameBytes, 0, rec, 7, nameBytes.size)
             records.add(rec)
             usedBytes += recordLen
         }
@@ -200,24 +373,29 @@ object ClairvoyanceProtocol {
         val out = ArrayList<NearbyPoi>(count)
         var pos = 1
         for (i in 0 until count) {
-            if (pos + 6 > bytes.size) break
+            if (pos + 7 > bytes.size) break
             val bearing = (bytes[pos].toInt() and 0xFF) or ((bytes[pos + 1].toInt() and 0xFF) shl 8)
             val dist = (bytes[pos + 2].toInt() and 0xFF) or ((bytes[pos + 3].toInt() and 0xFF) shl 8)
             val iconId = bytes[pos + 4].toInt() and 0xFF
-            val nameLen = bytes[pos + 5].toInt() and 0xFF
-            pos += 6
+            val meta = bytes[pos + 5].toInt() and 0xFF
+            val nameLen = bytes[pos + 6].toInt() and 0xFF
+            pos += 7
             if (pos + nameLen > bytes.size) break
             val name = String(bytes, pos, nameLen, Charsets.UTF_8)
             pos += nameLen
+            val isDest = (meta and POI_FLAG_DESTINATION) != 0
+            val rank = meta and 0x0F
             out.add(
                 NearbyPoi(
                     id = "unpacked_$i",
                     name = name,
                     lat = 0.0,
                     lon = 0.0,
-                    iconId = iconId,
+                    iconId = if (isDest) ICON_QUEST_MARKER else if (iconId == 0) ICON_DEFAULT_LANDMARK else iconId,
                     bearingDeg = bearing,
                     distanceMeters = dist,
+                    priorityRank = rank,
+                    isDestination = isDest,
                 ),
             )
         }
@@ -314,7 +492,7 @@ object ClairvoyanceProtocol {
                 t.contains("store") || t.contains("shop") || t.contains("mall") -> return 19
             }
         }
-        return 0 // Default Skyrim quest waypoint diamond
+        return ICON_DEFAULT_LANDMARK // Quest marker (0) is reserved exclusively for active Google Maps Destination
     }
 
     private val EXACT_TYPE_TO_ICON: Map<String, Int> = mapOf(
@@ -453,5 +631,8 @@ object ClairvoyanceProtocol {
         "historical_landmark" to 63,
         "monument" to 63,
         "tourist_attraction" to 63,
+        "cemetery" to 63,
+        "grave_yard" to 63,
+        "funeral_home" to 63,
     )
 }

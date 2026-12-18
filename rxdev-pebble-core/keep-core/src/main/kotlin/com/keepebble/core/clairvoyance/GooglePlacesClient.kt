@@ -127,6 +127,8 @@ class GooglePlacesClient(
                         .roundToInt()
                         .mod(360)
                     val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(dto.primaryType, dto.types)
+                    val primary = dto.primaryType ?: dto.types.firstOrNull().orEmpty()
+                    val cat = ClairvoyanceProtocol.classifyCategory(primary, dto.types, iconId)
 
                     ClairvoyanceProtocol.NearbyPoi(
                         id = dto.id.ifBlank { "${name}_${loc.latitude}_${loc.longitude}" },
@@ -136,7 +138,8 @@ class GooglePlacesClient(
                         iconId = iconId,
                         bearingDeg = bearing,
                         distanceMeters = dist,
-                        primaryType = dto.primaryType ?: dto.types.firstOrNull().orEmpty(),
+                        primaryType = primary,
+                        category = cat,
                     )
                 }
             }
@@ -161,7 +164,7 @@ class GooglePlacesClient(
                   nwr["name"]["tourism"](around:$r,$latStr,$lonStr);
                   nwr["name"]["leisure"](around:$r,$latStr,$lonStr);
                 );
-                out center ${limit.coerceIn(1, 40)};
+                out center ${limit.coerceIn(1, 60)};
             """.trimIndent()
 
             val endpoints = overpassEndpoints ?: if (overpassEndpoint != OVERPASS_URL) {
@@ -221,6 +224,7 @@ class GooglePlacesClient(
                                 .roundToInt()
                                 .mod(360)
                             val iconId = ClairvoyanceProtocol.mapGooglePlaceTypeToIconId(primary, tagTypes)
+                            val cat = ClairvoyanceProtocol.classifyCategory(primary, tagTypes, iconId)
                             val idStr = obj["id"]?.jsonPrimitive?.contentOrNull ?: "${name}_${eLat}_${eLon}"
 
                             ClairvoyanceProtocol.NearbyPoi(
@@ -232,6 +236,7 @@ class GooglePlacesClient(
                                 bearingDeg = bearing,
                                 distanceMeters = dist,
                                 primaryType = primary,
+                                category = cat,
                             )
                         }
                     }

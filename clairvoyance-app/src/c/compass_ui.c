@@ -15,6 +15,7 @@
 
 static Layer *s_layer = NULL;
 static GBitmap *s_atlas = NULL;
+static ClairvoyanceDestConfirmCb s_dest_cb = NULL;
 
 static int32_t s_target_heading_tenth = 0;
 static int32_t s_display_heading_tenth = 0;
@@ -23,8 +24,16 @@ static uint16_t s_display_range_m = 500;
 static uint8_t s_zoom_anim_step = 0;
 static int8_t s_zoom_dir = 0;
 static uint16_t s_range_badge_ticks = 0;
+static int16_t s_focused_poi_idx = -1;
+static bool s_hold_active = false;
+static bool s_hold_completed = false;
+static uint8_t s_hold_poi_idx = 0;
+static uint16_t s_hold_elapsed_ms = 0;
+static uint16_t s_dest_toast_ticks = 0;
 static bool s_needs_calib_hint = false;
 static AppTimer *s_anim_timer = NULL;
+
+#define DEST_HOLD_TOTAL_MS 3000
 
 static int32_t wrap_tenth(int32_t deg_tenth) {
   int32_t m = deg_tenth % 3600;
@@ -74,6 +83,26 @@ static void anim_timer_cb(void *ctx) {
       keep_going = true;
     }
   }
+  if (s_dest_toast_ticks > 0) {
+    s_dest_toast_ticks--;
+    if (s_dest_toast_ticks > 0) {
+      keep_going = true;
+    }
+  }
+  if (s_hold_active) {
+    s_hold_elapsed_ms += ANIM_STEP_MS;
+    if (s_hold_elapsed_ms >= DEST_HOLD_TOTAL_MS) {
+      s_hold_elapsed_ms = DEST_HOLD_TOTAL_MS;
+      s_hold_active = false;
+      s_hold_completed = true;
+      s_dest_toast_ticks = 45;
+      vibes_double_pulse();
+      if (s_dest_cb) {
+        s_dest_cb(s_hold_poi_idx);
+      }
+    }
+    keep_going = true;
+  }
 
   if (keep_going) {
     s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
@@ -83,6 +112,9 @@ static void anim_timer_cb(void *ctx) {
 
 void compass_ui_init(Layer *view_layer) {
   s_layer = view_layer;
+  s_focused_poi_idx = -1;
+  s_hold_active = false;
+  s_hold_completed = false;
   if (!s_atlas) {
     s_atlas = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_POI_ATLAS);
   }
@@ -97,6 +129,7 @@ void compass_ui_deinit(void) {
     gbitmap_destroy(s_atlas);
     s_atlas = NULL;
   }
+  s_dest_cb = NULL;
   s_layer = NULL;
 }
 
@@ -105,7 +138,8 @@ void compass_ui_set_heading(int32_t target_heading_deg, bool needs_calib_hint) {
   s_target_heading_tenth = wrap_tenth(target_heading_deg * 10);
   int32_t diff = shortest_arc_tenth(s_target_heading_tenth, s_display_heading_tenth);
   if (diff >= -2 && diff <= 2 && s_display_range_m == s_target_range_m &&
-      s_zoom_anim_step == 0 && s_range_badge_ticks == 0) {
+      s_zoom_anim_step == 0 && s_range_badge_ticks == 0 &&
+      !s_hold_active && s_dest_toast_ticks == 0) {
     s_display_heading_tenth = s_target_heading_tenth;
     if (s_layer) layer_mark_dirty(s_layer);
   } else if (!s_anim_timer) {
@@ -135,6 +169,34 @@ void compass_ui_animate_range(uint16_t new_range_m, int8_t zoom_dir) {
 
 uint16_t compass_ui_get_target_range(void) {
   return s_target_range_m;
+}
+
+void compass_ui_set_dest_callback(ClairvoyanceDestConfirmCb cb) {
+  s_dest_cb = cb;
+}
+
+int16_t compass_ui_get_focused_poi_index(void) {
+  return s_focused_poi_idx;
+}
+
+void compass_ui_start_dest_hold(uint8_t poi_idx) {
+  s_hold_active = true;
+  s_hold_completed = false;
+  s_hold_poi_idx = poi_idx;
+  s_hold_elapsed_ms = 0;
+  if (!s_anim_timer) {
+    s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
+  }
+  if (s_layer) layer_mark_dirty(s_layer);
+}
+
+bool compass_ui_cancel_dest_hold(void) {
+  bool was_completed = s_hold_completed;
+  s_hold_active = false;
+  s_hold_completed = false;
+  s_hold_elapsed_ms = 0;
+  if (s_layer) layer_mark_dirty(s_layer);
+  return was_completed;
 }
 
 static uint8_t atlas_sample_argb8(const uint8_t *src, uint16_t stride,
@@ -224,6 +286,50 @@ static void draw_ornate_rule(GContext *ctx, int16_t y, GColor gold, GColor dim) 
   graphics_fill_rect(ctx, GRect(CENTER_X - 2, y - 2, 5, 5), 0, GCornerNone);
 }
 
+static void draw_hold_progress_border(GContext *ctx, GColor color,
+                                      uint16_t elapsed_ms, uint16_t total_ms) {
+  if (elapsed_ms == 0 || total_ms == 0) return;
+  if (elapsed_ms > total_ms) elapsed_ms = total_ms;
+
+  const int16_t x0 = 10;
+  const int16_t x1 = EMERY_W - 10;
+  const int16_t y0 = COMPASS_Y - 25;
+  const int16_t y1 = COMPASS_Y + 25;
+  const int16_t top_half = CENTER_X - x0;       // 90 px
+  const int16_t side_h = y1 - y0;               // 50 px
+  const int16_t bot_half = CENTER_X - x0;       // 90 px
+  const int32_t arm_max = top_half + side_h + bot_half; // 230 px per side
+
+  int32_t len = (arm_max * elapsed_ms) / total_ms;
+  graphics_context_set_stroke_color(ctx, color);
+  graphics_context_set_stroke_width(ctx, 3);
+
+  // Top halves extending left & right symmetrically from top-center
+  int16_t top_seg = (len < top_half) ? (int16_t)len : top_half;
+  if (top_seg > 0) {
+    graphics_draw_line(ctx, GPoint(CENTER_X, y0), GPoint(CENTER_X + top_seg, y0));
+    graphics_draw_line(ctx, GPoint(CENTER_X, y0), GPoint(CENTER_X - top_seg, y0));
+  }
+  if (len <= top_half) return;
+
+  // Vertical outer edges extending downward
+  int32_t rem = len - top_half;
+  int16_t side_seg = (rem < side_h) ? (int16_t)rem : side_h;
+  if (side_seg > 0) {
+    graphics_draw_line(ctx, GPoint(x1, y0), GPoint(x1, y0 + side_seg));
+    graphics_draw_line(ctx, GPoint(x0, y0), GPoint(x0, y0 + side_seg));
+  }
+  if (rem <= side_h) return;
+
+  // Bottom halves closing inward toward bottom-center
+  int32_t rem2 = rem - side_h;
+  int16_t bot_seg = (rem2 < bot_half) ? (int16_t)rem2 : bot_half;
+  if (bot_seg > 0) {
+    graphics_draw_line(ctx, GPoint(x1, y1), GPoint(x1 - bot_seg, y1));
+    graphics_draw_line(ctx, GPoint(x0, y1), GPoint(x0 + bot_seg, y1));
+  }
+}
+
 void compass_ui_draw(Layer *layer, GContext *ctx) {
   (void)layer;
   ClairvoyanceState *st = poi_store_get();
@@ -246,8 +352,8 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
   // Compass horizontal rail + framing hairlines + end diamond finials + center tick
   graphics_context_set_stroke_color(ctx, rail_light);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_draw_line(ctx, GPoint(14, COMPASS_Y - 22), GPoint(EMERY_W - 14, COMPASS_Y - 22));
-  graphics_draw_line(ctx, GPoint(14, COMPASS_Y + 22), GPoint(EMERY_W - 14, COMPASS_Y + 22));
+  graphics_draw_line(ctx, GPoint(14, COMPASS_Y - 25), GPoint(EMERY_W - 14, COMPASS_Y - 25));
+  graphics_draw_line(ctx, GPoint(14, COMPASS_Y + 25), GPoint(EMERY_W - 14, COMPASS_Y + 25));
 
   graphics_context_set_stroke_color(ctx, rail_dark);
   graphics_context_set_stroke_width(ctx, 2);
@@ -273,107 +379,201 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
 
     graphics_context_set_stroke_color(ctx, is_north ? accent_north : (is_major ? ink : rail_light));
     graphics_context_set_stroke_width(ctx, is_north ? 2 : 1);
-    graphics_draw_line(ctx, GPoint(mx, COMPASS_Y - (is_major ? 27 : 24)), GPoint(mx, COMPASS_Y - 3));
+    graphics_draw_line(ctx, GPoint(mx, COMPASS_Y - (is_major ? 29 : 26)), GPoint(mx, COMPASS_Y - 3));
 
     GColor label_color = is_north ? accent_north : (is_major ? ink : rail_dark);
     graphics_context_set_text_color(ctx, label_color);
     graphics_draw_text(ctx, labels[i], is_major ? major_font : minor_font,
-                       GRect(mx - 18, COMPASS_Y - 45, 36, 16),
+                       GRect(mx - 18, COMPASS_Y - 47, 36, 16),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   }
 
-  // Filter visible POIs within FOV and identify centered POI closest to 0 deg
+  // Collect visible candidates, enforcing destination always-on & +10% larger icon sizing (24..48 px)
   typedef struct {
     uint8_t idx;
     int16_t x;
     int16_t y;
     int16_t size;
     int32_t abs_delta;
+    uint8_t rank;
+    bool is_dest;
+    bool is_pinned;
   } VisiblePoi;
 
-  VisiblePoi visible[MAX_POIS];
-  uint8_t vis_count = 0;
-  int16_t focused_poi_idx = -1;
-  int16_t focused_x = CENTER_X;
-  int16_t focused_y = COMPASS_Y;
-  int16_t focused_size = 32;
-  int32_t best_abs_delta = FOCUS_THRESH_TENTH + 1;
+  VisiblePoi cands[MAX_POIS];
+  uint8_t cand_count = 0;
 
   uint16_t effective_range = (s_display_range_m >= 50) ? s_display_range_m : 500;
   int16_t anim_y_off = (int16_t)((-s_zoom_dir * (int32_t)s_zoom_anim_step) / 3);
   for (uint8_t i = 0; i < st->poi_count && i < MAX_POIS; i++) {
     const ClairvoyancePoi *poi = &st->pois[i];
     int32_t delta = shortest_arc_tenth((int32_t)poi->bearing_deg * 10, s_display_heading_tenth);
-    if (delta < -FOV_HALF_DEG_TENTH || delta > FOV_HALF_DEG_TENTH) continue;
+    int32_t abs_d = (delta < 0) ? -delta : delta;
 
-    // Distance scaling relative to s_display_range_m, with smooth fade-out beyond range
     int16_t sz;
-    if (poi->dist_m <= effective_range) {
-      int32_t closeness_pct = 100 - ((int32_t)poi->dist_m * 100) / effective_range;
-      sz = (int16_t)(22 + (closeness_pct * 22) / 100);
+    int16_t px;
+    bool pinned = false;
+    if (poi->is_destination) {
+      // Destination Quest Marker is ALWAYS visible on the compass (pinned at edge if off-FOV)
+      int32_t capped = (poi->dist_m < effective_range) ? poi->dist_m : effective_range;
+      int32_t close_pct = 100 - (capped * 100) / effective_range;
+      sz = (int16_t)(28 + (close_pct * 20) / 100);
+      if (delta < -FOV_HALF_DEG_TENTH) {
+        px = 18;
+        sz = 32;
+        pinned = true;
+      } else if (delta > FOV_HALF_DEG_TENTH) {
+        px = EMERY_W - 18;
+        sz = 32;
+        pinned = true;
+      } else {
+        int16_t anim_dx = (s_zoom_anim_step > 0)
+            ? (int16_t)((delta * (int32_t)(-s_zoom_dir) * (int32_t)s_zoom_anim_step) / 480)
+            : 0;
+        px = (int16_t)(CENTER_X + (delta * 3) / 10 + anim_dx);
+        if (px < 18) px = 18;
+        if (px > EMERY_W - 18) px = EMERY_W - 18;
+      }
     } else {
-      int32_t fade_span = effective_range / 4;
-      if (fade_span < 50) fade_span = 50;
-      int32_t over = (int32_t)poi->dist_m - effective_range;
-      if (over >= fade_span) continue;
-      sz = (int16_t)(22 - (over * 16) / fade_span);
-      if (sz < 8) continue;
+      if (delta < -FOV_HALF_DEG_TENTH || delta > FOV_HALF_DEG_TENTH) continue;
+
+      if (poi->dist_m <= effective_range) {
+        int32_t closeness_pct = 100 - ((int32_t)poi->dist_m * 100) / effective_range;
+        sz = (int16_t)(24 + (closeness_pct * 24) / 100);
+      } else {
+        int32_t fade_span = effective_range / 4;
+        if (fade_span < 50) fade_span = 50;
+        int32_t over = (int32_t)poi->dist_m - effective_range;
+        if (over >= fade_span) continue;
+        sz = (int16_t)(24 - (over * 16) / fade_span);
+        if (sz < 10) continue;
+      }
+
+      int16_t anim_dx = (s_zoom_anim_step > 0)
+          ? (int16_t)((delta * (int32_t)(-s_zoom_dir) * (int32_t)s_zoom_anim_step) / 480)
+          : 0;
+      px = (int16_t)(CENTER_X + (delta * 3) / 10 + anim_dx);
+      if (px < -12 || px > EMERY_W + 12) continue;
     }
 
-    int32_t abs_d = (delta < 0) ? -delta : delta;
-    int16_t anim_dx = (s_zoom_anim_step > 0)
-        ? (int16_t)((delta * (int32_t)(-s_zoom_dir) * (int32_t)s_zoom_anim_step) / 480)
-        : 0;
-    int16_t px = (int16_t)(CENTER_X + (delta * 3) / 10 + anim_dx);
-    if (px < -24 || px > EMERY_W + 24) continue;
-    int16_t py = COMPASS_Y + anim_y_off;
-
-    visible[vis_count++] = (VisiblePoi){
+    cands[cand_count++] = (VisiblePoi){
       .idx = i,
       .x = px,
-      .y = py,
+      .y = (int16_t)(COMPASS_Y + anim_y_off),
       .size = sz,
       .abs_delta = abs_d,
+      .rank = poi->priority_rank,
+      .is_dest = poi->is_destination,
+      .is_pinned = pinned,
     };
-
-    if (abs_d <= FOCUS_THRESH_TENTH && abs_d < best_abs_delta) {
-      best_abs_delta = abs_d;
-      focused_poi_idx = i;
-      focused_x = px;
-      focused_y = py;
-      focused_size = sz;
-    }
   }
 
-  // Sort farthest-to-nearest (largest dist_m first) so closer icons draw on top
-  for (uint8_t i = 0; i + 1 < vis_count; i++) {
-    for (uint8_t j = i + 1; j < vis_count; j++) {
-      if (st->pois[visible[i].idx].dist_m < st->pois[visible[j].idx].dist_m) {
-        VisiblePoi tmp = visible[i];
-        visible[i] = visible[j];
-        visible[j] = tmp;
+  // Sort candidates by priority for anti-overlap admission:
+  // 1) Active Destination first, 2) Lower priority_rank (Food/Fuel/Store > Civic), 3) Closer distance
+  for (uint8_t i = 0; i + 1 < cand_count; i++) {
+    for (uint8_t j = i + 1; j < cand_count; j++) {
+      const VisiblePoi *a = &cands[i];
+      const VisiblePoi *b = &cands[j];
+      bool swap = false;
+      if (a->is_dest != b->is_dest) {
+        swap = b->is_dest;
+      } else if (a->rank != b->rank) {
+        swap = (b->rank < a->rank);
+      } else if (st->pois[a->idx].dist_m != st->pois[b->idx].dist_m) {
+        swap = (st->pois[b->idx].dist_m < st->pois[a->idx].dist_m);
+      }
+      if (swap) {
+        VisiblePoi tmp = cands[i];
+        cands[i] = cands[j];
+        cands[j] = tmp;
       }
     }
   }
 
-  // Direct framebuffer blit for all visible icons cleanly in one capture pass
+  // Anti-overlap admission: reject icons overlapping placed ones by more than ~15%
+  VisiblePoi placed[MAX_POIS];
+  uint8_t vis_count = 0;
+  for (uint8_t i = 0; i < cand_count; i++) {
+    const VisiblePoi *cand = &cands[i];
+    bool collides = false;
+    if (!cand->is_dest) {
+      for (uint8_t p = 0; p < vis_count; p++) {
+        int16_t dx = cand->x - placed[p].x;
+        if (dx < 0) dx = -dx;
+        int16_t min_sep = (int16_t)(((cand->size + placed[p].size) * 85) / 200);
+        if (dx < min_sep) {
+          collides = true;
+          break;
+        }
+      }
+    }
+    if (!collides) {
+      placed[vis_count++] = *cand;
+    }
+  }
+
+  // Identify centered POI among placed icons
+  int16_t focused_poi_idx = -1;
+  int16_t focused_x = CENTER_X;
+  int16_t focused_y = COMPASS_Y;
+  int16_t focused_size = 36;
+  int32_t best_abs_delta = FOCUS_THRESH_TENTH + 1;
+  for (uint8_t i = 0; i < vis_count; i++) {
+    if (placed[i].is_pinned) continue;
+    if (placed[i].abs_delta <= FOCUS_THRESH_TENTH && placed[i].abs_delta < best_abs_delta) {
+      best_abs_delta = placed[i].abs_delta;
+      focused_poi_idx = placed[i].idx;
+      focused_x = placed[i].x;
+      focused_y = placed[i].y;
+      focused_size = placed[i].size;
+    }
+  }
+  s_focused_poi_idx = focused_poi_idx;
+
+  // Sort draw order: farthest-to-nearest so closer icons draw on top, with Destination always drawn last on top
+  for (uint8_t i = 0; i + 1 < vis_count; i++) {
+    for (uint8_t j = i + 1; j < vis_count; j++) {
+      const VisiblePoi *a = &placed[i];
+      const VisiblePoi *b = &placed[j];
+      bool swap = false;
+      if (a->is_dest != b->is_dest) {
+        swap = a->is_dest; // destination sinks to end so it draws last
+      } else if (st->pois[a->idx].dist_m < st->pois[b->idx].dist_m) {
+        swap = true;
+      }
+      if (swap) {
+        VisiblePoi tmp = placed[i];
+        placed[i] = placed[j];
+        placed[j] = tmp;
+      }
+    }
+  }
+
+  // Direct framebuffer blit for all placed icons cleanly in one capture pass
   if (vis_count > 0 && s_atlas) {
     GBitmap *fb = graphics_capture_frame_buffer(ctx);
     if (fb) {
       uint8_t *fb_data = gbitmap_get_data(fb);
       uint16_t fb_stride = gbitmap_get_bytes_per_row(fb);
       for (uint8_t i = 0; i < vis_count; i++) {
-        const ClairvoyancePoi *poi = &st->pois[visible[i].idx];
-        blit_icon_scaled(fb_data, fb_stride, poi->icon_id, visible[i].x, visible[i].y, visible[i].size);
+        const ClairvoyancePoi *poi = &st->pois[placed[i].idx];
+        uint8_t draw_icon = poi->is_destination ? ICON_QUEST_MARKER
+            : ((poi->icon_id == ICON_QUEST_MARKER) ? ICON_DEFAULT_LANDMARK : poi->icon_id);
+        blit_icon_scaled(fb_data, fb_stride, draw_icon, placed[i].x, placed[i].y, placed[i].size);
       }
       graphics_release_frame_buffer(ctx, fb);
     }
   }
 
-  // Highlight brackets above & below centered POI, distance ABOVE compass, name BELOW compass
+  // 3-second Hold-SELECT Destination Confirmation Bar wrapping around the compass
+  if (s_hold_active) {
+    draw_hold_progress_border(ctx, accent_north, s_hold_elapsed_ms, DEST_HOLD_TOTAL_MS);
+  }
+
+  // Highlight brackets above & below centered POI, distance ABOVE compass, wrapped name BELOW compass
   if (focused_poi_idx >= 0) {
-    int16_t half = (focused_size / 2) + 3;
-    graphics_context_set_stroke_color(ctx, accent_bronze);
+    int16_t half = (focused_size / 2) + 2;
+    graphics_context_set_stroke_color(ctx, st->pois[focused_poi_idx].is_destination ? accent_north : accent_bronze);
     graphics_context_set_stroke_width(ctx, 2);
     graphics_draw_line(ctx, GPoint(focused_x - 8, focused_y - half), GPoint(focused_x + 8, focused_y - half));
     graphics_draw_line(ctx, GPoint(focused_x - 8, focused_y + half), GPoint(focused_x + 8, focused_y + half));
@@ -388,19 +588,29 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
     size_t nlen = strlen(focused->name);
-    GFont title_font = fonts_get_system_font(nlen <= 16 ? FONT_KEY_GOTHIC_24_BOLD : FONT_KEY_GOTHIC_18_BOLD);
+    GFont title_font = fonts_get_system_font(nlen <= 22 ? FONT_KEY_GOTHIC_24_BOLD : FONT_KEY_GOTHIC_18_BOLD);
     graphics_draw_text(ctx, focused->name, title_font,
-                       GRect(8, 132, EMERY_W - 16, 66),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+                       GRect(8, 128, EMERY_W - 16, 76),
+                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   } else if (st->status_code != STATUS_READY && st->status_text[0] != '\0') {
     graphics_context_set_text_color(ctx, rail_dark);
     graphics_draw_text(ctx, st->status_text, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
                        GRect(8, 142, EMERY_W - 16, 48),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   }
 
-  // Transient subtle range readout when UP/DOWN zoom changes scale
-  if (s_range_badge_ticks > 0) {
+  // Bottom transient status / range / hold hint
+  if (s_hold_active) {
+    graphics_context_set_text_color(ctx, accent_north);
+    graphics_draw_text(ctx, "Hold for Destination...", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       GRect(8, EMERY_H - 30, EMERY_W - 16, 18),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  } else if (s_dest_toast_ticks > 0) {
+    graphics_context_set_text_color(ctx, accent_north);
+    graphics_draw_text(ctx, "Destination set!", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                       GRect(8, EMERY_H - 30, EMERY_W - 16, 18),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  } else if (s_range_badge_ticks > 0) {
     char range_val[20];
     char range_msg[28];
     format_distance_imperial(s_target_range_m, range_val, sizeof(range_val));

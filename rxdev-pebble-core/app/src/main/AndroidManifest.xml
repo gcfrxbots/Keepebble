@@ -20,6 +20,7 @@
         <package android:name="com.miui.camera" />
         <package android:name="com.getpebble.android.basalt" />
         <package android:name="coredevices.coreapp" />
+        <package android:name="com.google.android.apps.maps" />
         <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
         </intent>
@@ -104,6 +105,16 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/shutter_accessibility_config" />
+        </service>
+
+        <service
+            android:name=".clairvoyance.ClairvoyanceNavNotificationService"
+            android:exported="true"
+            android:label="RxDev Clairvoyance Navigation Sync"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <receiver

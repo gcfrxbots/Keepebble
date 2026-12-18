@@ -14,12 +14,14 @@
 #define KEY_STATUS        8
 #define KEY_TEXT          9
 #define KEY_MAX_POIS      10
+#define KEY_POI_INDEX     11
 
 // Watch -> Phone opcodes
 #define MSG_W2P_START     1
 #define MSG_W2P_REFRESH   2
 #define MSG_W2P_STOP      3
 #define MSG_W2P_SET_RANGE 4
+#define MSG_W2P_SET_DEST  5
 
 // Phone -> Watch opcodes
 #define MSG_P2W_POI_BATCH 10
@@ -39,8 +41,12 @@
 #define STATUS_NEEDS_API_KEY    3
 #define STATUS_ERROR            4
 
-#define MAX_POIS              16
-#define MAX_POI_NAME_BYTES    24
+#define ICON_QUEST_MARKER     0
+#define ICON_DEFAULT_LANDMARK 63
+#define POI_FLAG_DESTINATION  0x80
 
-#define APPMESSAGE_INBOX_SIZE  1024
+#define MAX_POIS              36
+#define MAX_POI_NAME_BYTES    44
+
+#define APPMESSAGE_INBOX_SIZE  1536
 #define APPMESSAGE_OUTBOX_SIZE 128

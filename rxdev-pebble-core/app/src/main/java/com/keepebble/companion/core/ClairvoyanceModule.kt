@@ -3,14 +3,18 @@ package com.keepebble.companion.core
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.keepebble.companion.clairvoyance.ClairvoyanceNavNotificationService
 import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
 import com.keepebble.companion.clairvoyance.ClairvoyanceSettings
 import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
@@ -34,14 +38,25 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
+
+data class ActiveDestination(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val fromWatch: Boolean = false,
+    val startedAtMs: Long = System.currentTimeMillis(),
+)
 
 data class ClairvoyanceUiState(
     val settings: ClairvoyanceSettings = ClairvoyanceSettings(),
     val watchActive: Boolean = false,
     val hasApiKey: Boolean = false,
     val hasLocationPermission: Boolean = false,
+    val navListenerEnabled: Boolean = false,
+    val activeDestinationName: String? = null,
     val currentSpeedTier: ClairvoyanceProtocol.SpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT,
     val searchRadiusMeters: Int = ClairvoyanceProtocol.SpeedTier.FOOT.radiusMeters,
     val declinationDeg: Int = 0,
@@ -82,6 +97,7 @@ class ClairvoyanceModule(
             settings = prefs.load(),
             hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
             hasLocationPermission = checkLocationPermission(),
+            navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
         ),
     )
     val uiState: StateFlow<ClairvoyanceUiState> = _uiState.asStateFlow()
@@ -108,6 +124,10 @@ class ClairvoyanceModule(
     @Volatile
     private var selectedPois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
     @Volatile
+    private var lastSentPois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList()
+    @Volatile
+    private var activeDestination: ActiveDestination? = null
+    @Volatile
     private var manualRangeMeters: Int? = null
     @Volatile
     private var lastFetchedRadiusMeters: Int = 0
@@ -133,6 +153,11 @@ class ClairvoyanceModule(
                 _summaryFlow.value = buildSummary(st)
             }
         }
+        scope.launch(Dispatchers.IO) {
+            ClairvoyanceNavNotificationService.navState.collect { sig ->
+                handleMapsNavSignal(sig.active, sig.destinationHint)
+            }
+        }
     }
 
     override fun isReadyForWatch(): Boolean = prefs.load().enabled
@@ -143,6 +168,8 @@ class ClairvoyanceModule(
                 settings = prefs.load(),
                 hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
                 hasLocationPermission = checkLocationPermission(),
+                navListenerEnabled = ClairvoyanceNavNotificationService.isServiceEnabled(appContext),
+                activeDestinationName = activeDestination?.name,
             )
         }
     }
@@ -152,24 +179,39 @@ class ClairvoyanceModule(
         refreshStateFromPrefs()
     }
 
+    fun movePriority(index: Int, delta: Int) {
+        updateSettings { st ->
+            val list = st.priorityOrderIds.toMutableList()
+            val targetIdx = index + delta
+            if (index !in list.indices || targetIdx !in list.indices) return@updateSettings st
+            val moved = list.removeAt(index)
+            list.add(targetIdx, moved)
+            st.copy(priorityOrderIds = list)
+        }
+    }
+
+    fun resetPriorityOrder() {
+        updateSettings { st ->
+            st.copy(priorityOrderIds = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER.map { it.id })
+        }
+    }
+
+    fun clearDestination() {
+        if (activeDestination == null) return
+        activeDestination = null
+        _uiState.update { it.copy(activeDestinationName = null) }
+        scope.launch {
+            applyCurrentSelectionAndSend()
+        }
+    }
+
     fun updateSettings(transform: (ClairvoyanceSettings) -> ClairvoyanceSettings) {
         val next = prefs.update(transform)
         _uiState.update { it.copy(settings = next) }
         if (watchOpen) {
             syncHeadingTrackerState(next)
-            val loc = lastFetchLocation ?: getBestLastKnownLocation()
-            if (loc != null) {
-                scope.launch {
-                    val reshaped = ClairvoyanceProtocol.selectRandomPois(cachedCandidates, next.maxPois)
-                    selectedPois = ClairvoyanceProtocol.recalculateRelative(reshaped, loc.latitude, loc.longitude)
-                    sendStateAndPoisToWatch(
-                        declinationDeg = _uiState.value.declinationDeg,
-                        rangeMeters = activeSpeedTier.radiusMeters,
-                        tier = activeSpeedTier,
-                        headingMode = next.headingMode.toUByte(),
-                        pois = selectedPois,
-                    )
-                }
+            scope.launch {
+                applyCurrentSelectionAndSend()
             }
         }
     }
@@ -215,6 +257,13 @@ class ClairvoyanceModule(
                 val requested = data.getUInt(ClairvoyanceProtocol.KEY_RANGE_M)?.toInt() ?: return
                 manualRangeMeters = if (requested <= 0) null else requested.coerceIn(100, 15_000)
                 applyRangeChange(effectiveRadiusMeters())
+            }
+            ClairvoyanceProtocol.MSG_W2P_SET_DEST -> {
+                val idx = data.getUInt(ClairvoyanceProtocol.KEY_POI_INDEX)?.toInt() ?: return
+                val target = lastSentPois.getOrNull(idx) ?: return
+                if (!target.isDestination && target.lat != 0.0 && target.lon != 0.0) {
+                    setDestination(target.name, target.lat, target.lon, launchMaps = true)
+                }
             }
         }
     }
@@ -342,29 +391,8 @@ class ClairvoyanceModule(
             fetchJob = scope.launch(Dispatchers.IO) {
                 fetchAndDispatchPois(location, decl, activeSpeedTier, settings)
             }
-        } else if (selectedPois.isNotEmpty() && watchOpen) {
-            // Recompute relative bearings & distances smoothly as user moves
-            val updatedPois = ClairvoyanceProtocol.recalculateRelative(
-                selectedPois,
-                location.latitude,
-                location.longitude,
-            )
-            selectedPois = updatedPois
-            _uiState.update {
-                it.copy(
-                    declinationDeg = decl,
-                    currentSpeedTier = activeSpeedTier,
-                    searchRadiusMeters = activeRadius,
-                    visiblePois = updatedPois,
-                )
-            }
-            sendStateAndPoisToWatch(
-                declinationDeg = decl,
-                rangeMeters = activeRadius,
-                tier = activeSpeedTier,
-                headingMode = settings.headingMode.toUByte(),
-                pois = updatedPois,
-            )
+        } else if ((selectedPois.isNotEmpty() || activeDestination != null) && watchOpen) {
+            applyCurrentSelectionAndSend(locationOverride = location, declOverride = decl)
         }
     }
 
@@ -373,29 +401,7 @@ class ClairvoyanceModule(
         val decl = _uiState.value.declinationDeg
         val settings = prefs.load()
         if (loc != null && cachedCandidates.isNotEmpty() && targetRadius <= lastFetchedRadiusMeters) {
-            val withinRange = ClairvoyanceProtocol.recalculateRelative(
-                cachedCandidates,
-                loc.latitude,
-                loc.longitude,
-            ).filter { it.distanceMeters <= targetRadius }
-            val chosen = ClairvoyanceProtocol.selectRandomPois(withinRange, settings.maxPois)
-            selectedPois = chosen
-            _uiState.update {
-                it.copy(
-                    searchRadiusMeters = targetRadius,
-                    visiblePois = chosen,
-                    lastError = null,
-                )
-            }
-            if (watchOpen) {
-                sendStateAndPoisToWatch(
-                    declinationDeg = decl,
-                    rangeMeters = targetRadius,
-                    tier = activeSpeedTier,
-                    headingMode = settings.headingMode.toUByte(),
-                    pois = chosen,
-                )
-            }
+            applyCurrentSelectionAndSend(locationOverride = loc, declOverride = decl)
             return
         }
 
@@ -405,6 +411,158 @@ class ClairvoyanceModule(
             lastFetchTimeMs = System.currentTimeMillis()
             fetchJob = scope.launch(Dispatchers.IO) {
                 fetchAndDispatchPois(loc, decl, activeSpeedTier, settings, radiusOverride = targetRadius)
+            }
+        }
+    }
+
+    private suspend fun applyCurrentSelectionAndSend(
+        locationOverride: Location? = null,
+        declOverride: Int? = null,
+    ) {
+        val loc = locationOverride ?: getBestLastKnownLocation() ?: lastFetchLocation ?: return
+        val decl = declOverride ?: _uiState.value.declinationDeg
+        val settings = prefs.load()
+        val radius = effectiveRadiusMeters()
+        val relativeCandidates = ClairvoyanceProtocol.recalculateRelative(
+            cachedCandidates,
+            loc.latitude,
+            loc.longitude,
+        )
+        val destPoi = buildDestinationPoi(loc.latitude, loc.longitude)
+        val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
+            candidates = relativeCandidates,
+            maxPois = settings.maxPois,
+            rangeMeters = radius,
+            priorityOrder = settings.resolvedPriorityOrder(),
+            destination = destPoi,
+        )
+        selectedPois = chosen
+        _uiState.update {
+            it.copy(
+                declinationDeg = decl,
+                currentSpeedTier = activeSpeedTier,
+                searchRadiusMeters = radius,
+                activeDestinationName = activeDestination?.name,
+                visiblePois = chosen,
+                lastError = null,
+            )
+        }
+        if (watchOpen) {
+            sendStateAndPoisToWatch(
+                declinationDeg = decl,
+                rangeMeters = radius,
+                tier = activeSpeedTier,
+                headingMode = settings.headingMode.toUByte(),
+                pois = chosen,
+            )
+        }
+    }
+
+    private fun buildDestinationPoi(userLat: Double, userLon: Double): ClairvoyanceProtocol.NearbyPoi? {
+        val dest = activeDestination ?: return null
+        val dist = ClairvoyanceProtocol.haversineMeters(userLat, userLon, dest.lat, dest.lon)
+            .roundToInt()
+            .coerceIn(0, 65535)
+        val bearing = ClairvoyanceProtocol.initialBearingDeg(userLat, userLon, dest.lat, dest.lon)
+            .roundToInt()
+            .mod(360)
+        return ClairvoyanceProtocol.NearbyPoi(
+            id = "active_destination",
+            name = "Destination",
+            lat = dest.lat,
+            lon = dest.lon,
+            iconId = ClairvoyanceProtocol.ICON_QUEST_MARKER,
+            bearingDeg = bearing,
+            distanceMeters = dist,
+            primaryType = "destination",
+            category = ClairvoyanceProtocol.PoiCategory.FOOD,
+            priorityRank = 0,
+            isDestination = true,
+        )
+    }
+
+    fun setDestination(name: String, lat: Double, lon: Double, launchMaps: Boolean) {
+        activeDestination = ActiveDestination(
+            name = name.ifBlank { "Destination" },
+            lat = lat,
+            lon = lon,
+            fromWatch = launchMaps,
+            startedAtMs = System.currentTimeMillis(),
+        )
+        _uiState.update { it.copy(activeDestinationName = name.ifBlank { "Destination" }) }
+        if (launchMaps) {
+            launchGoogleMapsNavigation(lat, lon, name)
+        }
+        scope.launch {
+            applyCurrentSelectionAndSend()
+        }
+    }
+
+    private fun launchGoogleMapsNavigation(lat: Double, lon: Double, label: String) {
+        val navUri = Uri.parse("google.navigation:q=$lat,$lon")
+        val mapsIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
+            setPackage(ClairvoyanceNavNotificationService.MAPS_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            appContext.startActivity(mapsIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            val encoded = Uri.encode(label.ifBlank { "Destination" })
+            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon($encoded)")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(geoIntent) }.onFailure { err ->
+                Log.w(TAG, "Unable to launch Google Maps for navigation", err)
+            }
+        }
+    }
+
+    private suspend fun handleMapsNavSignal(active: Boolean, destinationHint: String?) {
+        val currentDest = activeDestination
+        if (!active) {
+            if (currentDest != null) {
+                val graceOk = !currentDest.fromWatch ||
+                    (System.currentTimeMillis() - currentDest.startedAtMs > 5_000L)
+                if (graceOk && ClairvoyanceNavNotificationService.isServiceEnabled(appContext)) {
+                    activeDestination = null
+                    _uiState.update { it.copy(activeDestinationName = null) }
+                    if (watchOpen) {
+                        applyCurrentSelectionAndSend()
+                    }
+                }
+            }
+            return
+        }
+
+        if (currentDest == null && !destinationHint.isNullOrBlank()) {
+            val loc = getBestLastKnownLocation() ?: lastFetchLocation
+            if (loc != null && Geocoder.isPresent()) {
+                @Suppress("DEPRECATION")
+                val match = runCatching {
+                    Geocoder(appContext, Locale.getDefault()).getFromLocationName(
+                        destinationHint,
+                        1,
+                        (loc.latitude - 1.5).coerceAtLeast(-89.9),
+                        (loc.longitude - 1.5).coerceAtLeast(-179.9),
+                        (loc.latitude + 1.5).coerceAtMost(89.9),
+                        (loc.longitude + 1.5).coerceAtMost(179.9),
+                    )
+                }.getOrNull()?.firstOrNull()
+                if (match != null) {
+                    activeDestination = ActiveDestination(
+                        name = destinationHint,
+                        lat = match.latitude,
+                        lon = match.longitude,
+                        fromWatch = false,
+                        startedAtMs = System.currentTimeMillis(),
+                    )
+                    _uiState.update { it.copy(activeDestinationName = destinationHint) }
+                    if (watchOpen) {
+                        applyCurrentSelectionAndSend()
+                    }
+                }
             }
         }
     }
@@ -436,7 +594,7 @@ class ClairvoyanceModule(
                 lat = location.latitude,
                 lon = location.longitude,
                 radiusMeters = radius,
-                limit = 32,
+                limit = 50,
             )
         } else {
             sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
@@ -452,16 +610,24 @@ class ClairvoyanceModule(
         result.onSuccess { candidates ->
             lastFetchedRadiusMeters = radius
             cachedCandidates = candidates
-            val chosen = ClairvoyanceProtocol.selectRandomPois(candidates, settings.maxPois)
-            val relative = ClairvoyanceProtocol.recalculateRelative(chosen, location.latitude, location.longitude)
-            selectedPois = relative
+            val relativeCandidates = ClairvoyanceProtocol.recalculateRelative(candidates, location.latitude, location.longitude)
+            val destPoi = buildDestinationPoi(location.latitude, location.longitude)
+            val chosen = ClairvoyanceProtocol.selectPrioritizedPois(
+                candidates = relativeCandidates,
+                maxPois = settings.maxPois,
+                rangeMeters = radius,
+                priorityOrder = settings.resolvedPriorityOrder(),
+                destination = destPoi,
+            )
+            selectedPois = chosen
 
             _uiState.update {
                 it.copy(
                     declinationDeg = decl,
                     currentSpeedTier = tier,
                     searchRadiusMeters = radius,
-                    visiblePois = relative,
+                    activeDestinationName = activeDestination?.name,
+                    visiblePois = chosen,
                     lastFetchSource = "$sourceLabel (${ClairvoyanceProtocol.formatDistanceImperial(radius)})",
                     lastError = null,
                 )
@@ -473,9 +639,9 @@ class ClairvoyanceModule(
                     rangeMeters = radius,
                     tier = tier,
                     headingMode = settings.headingMode.toUByte(),
-                    pois = relative,
+                    pois = chosen,
                 )
-                if (relative.isEmpty()) {
+                if (chosen.isEmpty()) {
                     sendStatus(ClairvoyanceProtocol.STATUS_READY, "No places in range")
                 }
             }
@@ -515,7 +681,8 @@ class ClairvoyanceModule(
         headingMode: UByte,
         pois: List<ClairvoyanceProtocol.NearbyPoi>,
     ) {
-        val batchBytes = ClairvoyanceProtocol.packPoiBatch(pois)
+        lastSentPois = pois.take(ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
+        val batchBytes = ClairvoyanceProtocol.packPoiBatch(lastSentPois)
         val dict: PebbleDictionary = mapOf(
             ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_POI_BATCH),
             ClairvoyanceProtocol.KEY_DECLINATION to PebbleDictionaryItem.Int16(declinationDeg.toShort()),

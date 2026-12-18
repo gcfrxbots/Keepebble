@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -606,13 +608,29 @@ private fun RxDevPebbleCoreApp(
                     clairvoyanceModule.updateSettings { it.copy(headingMode = mode) }
                 },
                 onMaxPoisChange = { count ->
-                    clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(3, 12)) }
+                    clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(6, 36)) }
                 },
                 onToggleOsmFallback = { useOsm ->
                     clairvoyanceModule.updateSettings { it.copy(useOsmFallback = useOsm) }
                 },
                 onSaveApiKey = { key ->
                     clairvoyanceModule.saveApiKey(key)
+                },
+                onOpenNavAccessSettings = {
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                },
+                onClearDestination = {
+                    clairvoyanceModule.clearDestination()
+                },
+                onMovePriority = { idx, delta ->
+                    clairvoyanceModule.movePriority(idx, delta)
+                },
+                onResetPriorities = {
+                    clairvoyanceModule.resetPriorityOrder()
                 },
             )
         }
@@ -2747,6 +2765,10 @@ private fun ClairvoyanceScreen(
     onMaxPoisChange: (Int) -> Unit,
     onToggleOsmFallback: (Boolean) -> Unit,
     onSaveApiKey: (String?) -> Unit,
+    onOpenNavAccessSettings: () -> Unit,
+    onClearDestination: () -> Unit,
+    onMovePriority: (Int, Int) -> Unit,
+    onResetPriorities: () -> Unit,
 ) {
     val settings = state.settings
     var apiKeyInput by remember { mutableStateOf("") }
@@ -2924,8 +2946,8 @@ private fun ClairvoyanceScreen(
                             value = maxPoisSlider,
                             onValueChange = { maxPoisSlider = it },
                             onValueChangeFinished = { onMaxPoisChange(maxPoisSlider.roundToInt()) },
-                            valueRange = 3f..12f,
-                            steps = 8,
+                            valueRange = 6f..36f,
+                            steps = 29,
                             colors = SliderDefaults.colors(
                                 thumbColor = RxRedBright,
                                 activeTrackColor = RxRed,
@@ -3010,6 +3032,140 @@ private fun ClairvoyanceScreen(
                                     border = BorderStroke(1.dp, RxBorder),
                                 ) {
                                     Text("Clear Key")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                RxCard(borderColor = if (state.navListenerEnabled) RxBorder else RxRedDeep) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Google Maps Destination", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                            StatusPill(
+                                label = if (state.activeDestinationName != null) {
+                                    "Active"
+                                } else if (state.navListenerEnabled) {
+                                    "Nav Sync On"
+                                } else {
+                                    "Optional Sync"
+                                },
+                                textColor = if (state.activeDestinationName != null || state.navListenerEnabled) RxActiveGreen else RxAmber,
+                                containerColor = if (state.activeDestinationName != null || state.navListenerEnabled) RxActiveGreenBg else RxCharcoalElevated,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Hold SELECT for 3 seconds on any centered location on your watch to navigate in Google Maps. Enable Notification Access to mirror active Google Maps routes onto the Quest Marker automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        if (!state.activeDestinationName.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Current Destination: ${state.activeDestinationName}",
+                                fontWeight = FontWeight.SemiBold,
+                                color = RxRedBright,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!state.navListenerEnabled) {
+                                Button(
+                                    onClick = onOpenNavAccessSettings,
+                                    colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
+                                ) {
+                                    Text("Enable Maps Sync")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onOpenNavAccessSettings,
+                                    border = BorderStroke(1.dp, RxBorder),
+                                ) {
+                                    Text("Notification Settings")
+                                }
+                            }
+                            if (!state.activeDestinationName.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = onClearDestination,
+                                    border = BorderStroke(1.dp, RxBorder),
+                                ) {
+                                    Text("Clear Destination")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                val orderedCats = settings.resolvedPriorityOrder()
+                RxCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("POI Priority Order", fontWeight = FontWeight.Bold, color = RxTextPrimary)
+                            TextButton(onClick = onResetPriorities) {
+                                Text("Reset", color = RxRedBright)
+                            }
+                        }
+                        Text(
+                            "Top categories appear even at long range. Lower categories stay hidden until you are closeby to keep your compass uncluttered.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RxTextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        orderedCats.forEachIndexed { idx, cat ->
+                            if (idx > 0) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = RxBorder)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${cat.displayName}",
+                                        fontWeight = if (idx < 3) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = RxTextPrimary,
+                                    )
+                                    Text(
+                                        text = "${cat.examples} (${(ClairvoyanceProtocol.maxRangeFractionForRank(idx) * 100).roundToInt()}% range)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RxTextSecondary,
+                                    )
+                                }
+                                Row {
+                                    IconButton(
+                                        onClick = { onMovePriority(idx, -1) },
+                                        enabled = idx > 0,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Move up",
+                                            tint = if (idx > 0) RxTextPrimary else RxBorder,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMovePriority(idx, 1) },
+                                        enabled = idx < orderedCats.lastIndex,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Move down",
+                                            tint = if (idx < orderedCats.lastIndex) RxTextPrimary else RxBorder,
+                                        )
+                                    }
                                 }
                             }
                         }

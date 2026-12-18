@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T15:01:13Z",
+    "updatedAtUtc":  "2026-12-18T15:22:28Z",
     "core":  {
-                 "versionCode":  7,
-                 "versionName":  "1.6.0",
+                 "versionCode":  8,
+                 "versionName":  "1.7.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "4e96e3b46431d195ecfe1d8eb3b25a2a6f3aa2779c7368b443ce0de419a4a62e",
-                 "sizeBytes":  13380550,
-                 "notes":  "v1.6.0: Fixed OSM Overpass multi-mirror failover and added watch UP/DOWN zoom range scaling"
+                 "sha256":  "3ecc8332eed4a2be63c44fecf322c122a1ff9c74e576dd348b02715573a7f9ca",
+                 "sizeBytes":  13397094,
+                 "notes":  "v1.7.0: Configurable POI category priority order, active Google Maps Destination sync, and 36-POI protocol"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.2.0",
+                          "version":  "1.3.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "7b0c9fc10e307f20cf2fbd13e90c2820b61a9e70141a7eaefac80adcbd85d456",
-                          "sizeBytes":  26827,
-                          "notes":  "v1.2.0: Warm parchment theme, Pebble Gothic sans-serif font, removed direction label, always-on backlight, and animated UP/DOWN range scaling"
+                          "sha256":  "b0ca057563928495db0bb149f7f0ff97d2633862aff0ce0b33773875b1096010",
+                          "sizeBytes":  28500,
+                          "notes":  "v1.3.0: \u003c=15% anti-overlap placement, +10% larger icons, wrapped names, 36-POI buffer, exclusive Quest Marker destination, and 3s hold-SELECT Google Maps navigation"
                       }
                   ]
 }

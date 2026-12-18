@@ -71,6 +71,8 @@ static void dispatch_next(void) {
   dict_write_uint8(iter, KEY_MSG_TYPE, head->msg_type);
   if (head->msg_type == MSG_W2P_SET_RANGE) {
     dict_write_uint16(iter, KEY_RANGE_M, head->arg);
+  } else if (head->msg_type == MSG_W2P_SET_DEST) {
+    dict_write_uint8(iter, KEY_POI_INDEX, (uint8_t)head->arg);
   }
   s_in_flight = true;
   if (app_message_outbox_send() != APP_MSG_OK) {
@@ -241,4 +243,8 @@ void comm_send_stop(void) {
 
 void comm_send_set_range(uint16_t range_m) {
   enqueue_msg(MSG_W2P_SET_RANGE, range_m, 2);
+}
+
+void comm_send_set_dest(uint8_t poi_index) {
+  enqueue_msg(MSG_W2P_SET_DEST, poi_index, 3);
 }

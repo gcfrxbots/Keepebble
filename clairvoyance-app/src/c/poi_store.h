@@ -8,6 +8,8 @@ typedef struct {
   uint16_t bearing_deg;
   uint16_t dist_m;
   uint8_t icon_id;
+  uint8_t priority_rank;
+  bool is_destination;
   char name[MAX_POI_NAME_BYTES + 1];
 } ClairvoyancePoi;
 

@@ -6,7 +6,7 @@ import com.keepebble.core.shutterbeam.ShutterbeamProtocol
 
 data class ShutterbeamSettings(
     val enabled: Boolean = true,
-    val cameraPackage: String = "com.android.camera",
+    val cameraPackage: String = "",
     val preset: Int = ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP.toInt(),
     val autoDetectShutter: Boolean = true,
     val portraitTapXFrac: Float = 0.50f,
@@ -30,8 +30,7 @@ class ShutterbeamPreferences(context: Context) {
 
     fun load(): ShutterbeamSettings = ShutterbeamSettings(
         enabled = prefs.getBoolean(KEY_ENABLED, true),
-        cameraPackage = prefs.getString(KEY_CAMERA_PKG, "com.android.camera").orEmpty()
-            .ifBlank { "com.android.camera" },
+        cameraPackage = prefs.getString(KEY_CAMERA_PKG, "").orEmpty().trim(),
         preset = prefs.getInt(KEY_PRESET, ShutterbeamProtocol.PRESET_ADAPTIVE_CRISP.toInt())
             .coerceIn(0, 3),
         autoDetectShutter = prefs.getBoolean(KEY_AUTO_DETECT_SHUTTER, true),
@@ -54,7 +53,7 @@ class ShutterbeamPreferences(context: Context) {
         val next = transform(load())
         prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
-            .putString(KEY_CAMERA_PKG, next.cameraPackage.trim().ifBlank { "com.android.camera" })
+            .putString(KEY_CAMERA_PKG, next.cameraPackage.trim())
             .putInt(KEY_PRESET, next.preset.coerceIn(0, 3))
             .putBoolean(KEY_AUTO_DETECT_SHUTTER, next.autoDetectShutter)
             .putFloat(KEY_PORTRAIT_X, next.portraitTapXFrac.coerceIn(0.05f, 0.95f))

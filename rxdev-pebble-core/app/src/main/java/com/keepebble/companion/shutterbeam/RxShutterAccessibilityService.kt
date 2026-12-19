@@ -682,18 +682,28 @@ class RxShutterAccessibilityService : AccessibilityService() {
         private val STREET_ADDRESS_REGEX = Regex("""^\d{1,6}\s+[A-Za-z].+""")
         private val SMOOTH_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
 
-        private val COMMON_CAMERA_PACKAGES = setOf(
-            "com.android.camera",
-            "com.android.camera2",
-            "com.miui.camera",
+        private val COMMON_CAMERA_PACKAGES = listOf(
             "com.google.android.GoogleCamera",
             "com.sec.android.app.camera",
             "com.oplus.camera",
             "com.oneplus.camera",
+            "com.motorola.camera3",
+            "com.motorola.cameraone",
+            "com.nothing.camera",
+            "com.sonyericsson.android.camera",
+            "com.asus.camera",
+            "com.huawei.camera",
+            "app.grapheneos.camera",
+            "com.android.camera",
+            "com.android.camera2",
+            "com.miui.camera",
             "net.sourceforge.opencamera",
         )
 
         private val SHUTTER_KEYWORDS = listOf(
+            "shutter_button",
+            "camera_shutter_button",
+            "normal_center_button",
             "shutter",
             "capture_button",
             "btn_shutter",
@@ -704,6 +714,9 @@ class RxShutterAccessibilityService : AccessibilityService() {
         )
 
         private val SWITCH_CAMERA_KEYWORDS = listOf(
+            "camera_switch_button",
+            "switch_camera_button",
+            "switch_camera_btn",
             "v9_camera_picker",
             "camera_picker",
             "switch_camera",
@@ -732,12 +745,36 @@ class RxShutterAccessibilityService : AccessibilityService() {
             val configured = configuredPackage.trim()
             if (configured.isNotEmpty() && pkg.equals(configured, ignoreCase = true)) return true
             if (COMMON_CAMERA_PACKAGES.any { it.equals(pkg, ignoreCase = true) }) return true
-            return pkg.lowercase().contains(".camera")
+            val lower = pkg.lowercase()
+            return lower.contains(".camera") || lower.endsWith("camera")
+        }
+
+        fun resolveDefaultCameraPackage(context: Context): String? {
+            val pm = context.packageManager
+            val resolved = runCatching {
+                pm.resolveActivity(
+                    Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+                )?.activityInfo?.packageName
+            }.getOrNull()
+            if (!resolved.isNullOrBlank() &&
+                resolved != "android" &&
+                !resolved.contains("resolver", ignoreCase = true)
+            ) {
+                return resolved
+            }
+            for (pkg in COMMON_CAMERA_PACKAGES) {
+                if (runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)) {
+                    return pkg
+                }
+            }
+            return null
         }
 
         @Suppress("DEPRECATION")
         fun wakeScreenAndLaunchCamera(context: Context, cameraPackage: String): Boolean {
             val appCtx = context.applicationContext
+            val launchCtx: Context = instance ?: appCtx
             runCatching {
                 val pm = appCtx.getSystemService(PowerManager::class.java)
                 if (pm != null) {
@@ -763,24 +800,44 @@ class RxShutterAccessibilityService : AccessibilityService() {
                     )
                 }
                 val startedSecure = runCatching {
-                    appCtx.startActivity(secureIntent)
+                    launchCtx.startActivity(secureIntent)
                     true
                 }.getOrDefault(false)
                 if (startedSecure) return true
             }
 
-            return launchCameraPackage(appCtx, cameraPackage)
+            return launchCameraPackage(launchCtx, cameraPackage)
         }
 
         fun launchCameraPackage(context: Context, cameraPackage: String): Boolean {
             val pm = context.packageManager
-            val explicit = pm.getLaunchIntentForPackage(cameraPackage)
-                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
-            if (explicit != null) {
-                return runCatching {
-                    context.startActivity(explicit)
-                    true
-                }.getOrDefault(false)
+            val configured = cameraPackage.trim()
+            val targetPkg = configured.takeIf { it.isNotEmpty() } ?: resolveDefaultCameraPackage(context)
+            if (!targetPkg.isNullOrBlank()) {
+                val explicit = pm.getLaunchIntentForPackage(targetPkg)
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
+                if (explicit != null) {
+                    val launched = runCatching {
+                        context.startActivity(explicit)
+                        true
+                    }.getOrDefault(false)
+                    if (launched) return true
+                }
+            }
+            // If user-configured package wasn't installed, fall back to device's auto-detected camera
+            if (configured.isNotEmpty()) {
+                val autoPkg = resolveDefaultCameraPackage(context)
+                if (!autoPkg.isNullOrBlank() && !autoPkg.equals(configured, ignoreCase = true)) {
+                    val autoIntent = pm.getLaunchIntentForPackage(autoPkg)
+                        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
+                    if (autoIntent != null) {
+                        val launched = runCatching {
+                            context.startActivity(autoIntent)
+                            true
+                        }.getOrDefault(false)
+                        if (launched) return true
+                    }
+                }
             }
             val fallback = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

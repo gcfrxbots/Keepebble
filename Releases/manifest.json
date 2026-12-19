@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T21:08:36Z",
+    "updatedAtUtc":  "2026-12-19T03:10:54Z",
     "core":  {
-                 "versionCode":  17,
-                 "versionName":  "1.10.4",
+                 "versionCode":  18,
+                 "versionName":  "1.11.0",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "a1de96e81523c26dad806e6cc75d29bb7ba68ec0049f4a40e857ccb93a288732",
-                 "sizeBytes":  13479246,
-                 "notes":  "v1.10.4: Fix Google Maps final destination targeting, high-accuracy parked car GPS, backlight toggle, remove Car compass"
+                 "sha256":  "26f8d76d8267812a5c409a2fe682cdb64aaca743bd156b7857ba8dbfa848b7f6",
+                 "sizeBytes":  13446714,
+                 "notes":  "v1.11.0: Universal Android release polish, auto-detect stock camera, OpenStreetMap-only Clairvoyance (no API key), fixed manual zoom range"
              },
     "watchapps":  [
                       {
@@ -56,7 +56,7 @@
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
                           "sha256":  "4c1975e411b63d1131b142e425795903890e650f2063f7404d9837e116a2fcb5",
                           "sizeBytes":  36471,
-                          "notes":  "v1.8.0: Scrollable Skyrim menu, Watch/Phone compass toggle, Refresh at bottom, backlight setting sync"
+                          "notes":  "Clairvoyance Skyrim compass release"
                       }
                   ]
 }

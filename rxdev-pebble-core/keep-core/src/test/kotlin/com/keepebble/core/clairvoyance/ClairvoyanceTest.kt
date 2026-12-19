@@ -43,17 +43,6 @@ class ClairvoyanceTest {
     }
 
     @Test
-    fun `speed tiers scale range cleanly from foot to highway`() {
-        assertEquals(ClairvoyanceProtocol.SpeedTier.FOOT, ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(1.2f))
-        assertEquals(500, ClairvoyanceProtocol.SpeedTier.FOOT.radiusMeters)
-        assertEquals(ClairvoyanceProtocol.SpeedTier.BIKE, ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(5.5f))
-        assertEquals(ClairvoyanceProtocol.SpeedTier.CAR, ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(15.0f))
-        assertEquals(4800, ClairvoyanceProtocol.SpeedTier.CAR.radiusMeters)
-        assertEquals(ClairvoyanceProtocol.SpeedTier.HIGHWAY, ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(28.0f))
-        assertEquals(12000, ClairvoyanceProtocol.SpeedTier.HIGHWAY.radiusMeters)
-    }
-
-    @Test
     fun `google place types map accurately to 64-icon skyrim atlas indices`() {
         assertEquals(2, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("restaurant"))
         assertEquals(6, ClairvoyanceProtocol.mapGooglePlaceTypeToIconId("coffee_shop"))
@@ -257,31 +246,10 @@ class ClairvoyanceTest {
     }
 
     @Test
-    fun `searchNearbyGoogleMaps and searchNearbyOsmOverpass parse places cleanly`() = runTest {
+    fun `searchNearbyOsmOverpass parses places cleanly`() = runTest {
         val server = MockWebServer()
         server.start()
         try {
-            val googleJson = """
-                {
-                  "places": [
-                    {
-                      "id": "g1",
-                      "displayName": {"text": "The Bannered Mare", "languageCode": "en"},
-                      "location": {"latitude": 40.001, "longitude": -75.0},
-                      "primaryType": "hotel",
-                      "types": ["hotel", "lodging"]
-                    },
-                    {
-                      "id": "g2",
-                      "displayName": {"text": "Winking Skeever", "languageCode": "en"},
-                      "location": {"latitude": 40.0, "longitude": -74.998},
-                      "primaryType": "restaurant",
-                      "types": ["restaurant", "bar"]
-                    }
-                  ]
-                }
-            """.trimIndent()
-
             val osmJson = """
                 {
                   "elements": [
@@ -296,25 +264,11 @@ class ClairvoyanceTest {
                 }
             """.trimIndent()
 
-            server.enqueue(MockResponse().setResponseCode(200).setBody(googleJson))
             server.enqueue(MockResponse().setResponseCode(200).setBody(osmJson))
 
-            val client = GooglePlacesClient(
-                googleEndpoint = server.url("/v1/places:searchNearby").toString(),
+            val client = OsmPlacesClient(
                 overpassEndpoint = server.url("/api/interpreter").toString(),
             )
-
-            val gRes = client.searchNearbyGoogleMaps("test_key_123", 40.0, -75.0, 500)
-            assertTrue(gRes.isSuccess)
-            val gPlaces = gRes.getOrThrow()
-            assertEquals(2, gPlaces.size)
-            assertEquals("The Bannered Mare", gPlaces[0].name)
-            assertEquals(27, gPlaces[0].iconId)
-            assertEquals(2, gPlaces[1].iconId)
-
-            val recordedGoogleReq = server.takeRequest()
-            assertEquals("test_key_123", recordedGoogleReq.getHeader("X-Goog-Api-Key"))
-            assertTrue(recordedGoogleReq.getHeader("X-Goog-FieldMask").orEmpty().contains("places.primaryType"))
 
             val oRes = client.searchNearbyOsmOverpass(40.0, -75.0, 500)
             assertTrue(oRes.isSuccess)
@@ -351,7 +305,7 @@ class ClairvoyanceTest {
             """.trimIndent()
             goodMirror.enqueue(MockResponse().setResponseCode(200).setBody(wayJson))
 
-            val client = GooglePlacesClient(
+            val client = OsmPlacesClient(
                 overpassEndpoints = listOf(
                     badMirror.url("/api/interpreter").toString(),
                     goodMirror.url("/api/interpreter").toString(),
@@ -410,38 +364,6 @@ class ClairvoyanceTest {
     }
 
     @Test
-    fun `searchNearbyGoogleMaps retries once on HTTP 503 and succeeds`() = runTest {
-        val server = MockWebServer()
-        server.start()
-        try {
-            server.enqueue(MockResponse().setResponseCode(503).setBody("Unavailable"))
-            server.enqueue(
-                MockResponse().setResponseCode(200).setBody(
-                    """
-                    {
-                      "places": [
-                        {
-                          "id": "g_retry",
-                          "displayName": {"text": "Belethor's Goods", "languageCode": "en"},
-                          "location": {"latitude": 40.001, "longitude": -75.0},
-                          "primaryType": "store"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                ),
-            )
-            val client = GooglePlacesClient(googleEndpoint = server.url("/v1/places:searchNearby").toString())
-            val res = client.searchNearbyGoogleMaps("test_key_123", 40.0, -75.0, 500)
-            assertTrue(res.isSuccess)
-            assertEquals("Belethor's Goods", res.getOrThrow().single().name)
-            assertEquals(2, server.requestCount)
-        } finally {
-            server.shutdown()
-        }
-    }
-
-    @Test
     fun `searchNearbyOsmOverpass retries once on HTTP 429 and succeeds`() = runTest {
         val server = MockWebServer()
         server.start()
@@ -464,7 +386,7 @@ class ClairvoyanceTest {
                     """.trimIndent(),
                 ),
             )
-            val client = GooglePlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
+            val client = OsmPlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
             val res = client.searchNearbyOsmOverpass(40.0, -75.0, 500)
             assertTrue(res.isSuccess)
             assertEquals("Drunken Huntsman", res.getOrThrow().single().name)
@@ -485,7 +407,7 @@ class ClairvoyanceTest {
                     .setHeadersDelay(5, java.util.concurrent.TimeUnit.SECONDS)
                     .setBody("""{"elements":[]}"""),
             )
-            val client = GooglePlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
+            val client = OsmPlacesClient(overpassEndpoint = server.url("/api/interpreter").toString())
             val job = async {
                 client.searchNearbyOsmOverpass(40.0, -75.0, 500)
             }
@@ -549,7 +471,7 @@ class ClairvoyanceTest {
                     }
                 }
             }
-            val client = GooglePlacesClient(photonEndpoint = server.url("/reverse").toString())
+            val client = OsmPlacesClient(photonEndpoint = server.url("/reverse").toString())
             val res = client.searchNearbyPhotonOsm(40.0, -75.0, 1200)
             assertTrue(res.isSuccess)
             val pois = res.getOrThrow()
@@ -593,7 +515,7 @@ class ClairvoyanceTest {
                     }
                 }
             }
-            val client = GooglePlacesClient(
+            val client = OsmPlacesClient(
                 photonEndpoint = server.url("/reverse").toString(),
                 overpassEndpoints = listOf(server.url("/api/interpreter").toString()),
             )
@@ -810,23 +732,10 @@ class ClairvoyanceTest {
     }
 
     @Test
-    fun `GooglePlacesClient searchTextGoogleMaps and searchTextPhotonOsm resolve places`() = runTest {
+    fun `OsmPlacesClient searchTextPhotonOsm resolves places`() = runTest {
         val server = MockWebServer()
         server.start()
         try {
-            val googleTextJson = """
-                {
-                  "places": [
-                    {
-                      "id": "g_text_1",
-                      "displayName": {"text": "Starbucks", "languageCode": "en"},
-                      "location": {"latitude": 40.01, "longitude": -75.0},
-                      "primaryType": "cafe",
-                      "types": ["cafe", "coffee_shop"]
-                    }
-                  ]
-                }
-            """.trimIndent()
             val photonSearchJson = """
                 {
                   "features": [
@@ -845,21 +754,11 @@ class ClairvoyanceTest {
                 }
             """.trimIndent()
 
-            server.enqueue(MockResponse().setResponseCode(200).setBody(googleTextJson))
             server.enqueue(MockResponse().setResponseCode(200).setBody(photonSearchJson))
 
-            val client = GooglePlacesClient(
-                googleTextSearchEndpoint = server.url("/v1/places:searchText").toString(),
+            val client = OsmPlacesClient(
                 photonSearchEndpoint = server.url("/api").toString(),
             )
-
-            val gRes = client.searchTextGoogleMaps("key_abc", "Starbucks", 40.0, -75.0)
-            assertTrue(gRes.isSuccess)
-            val gPoi = gRes.getOrThrow().single()
-            assertEquals("Starbucks", gPoi.name)
-            assertEquals(6, gPoi.iconId)
-            val gReq = server.takeRequest()
-            assertTrue(gReq.body.readUtf8().contains("Starbucks"))
 
             val pRes = client.searchTextPhotonOsm("Target", 40.0, -75.0)
             assertTrue(pRes.isSuccess)

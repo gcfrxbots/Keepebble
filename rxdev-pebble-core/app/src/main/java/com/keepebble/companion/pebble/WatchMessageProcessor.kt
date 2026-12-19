@@ -308,7 +308,7 @@ class WatchMessageProcessor(
         val metaNeedsStream = (watchMetaDigest == 0u || watchMetaDigest != metaDigest)
         val secondaryLists = visible.filter { it.id != active?.id }
         val listsToStream = buildList {
-            if (activeNeedsStream && active != null) add(active)
+            if (active != null && activeNeedsStream) add(active)
             addAll(secondaryLists)
         }
 

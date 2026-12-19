@@ -205,23 +205,6 @@ class CredentialStore(context: Context) {
         }
     }
 
-    fun getGoogleMapsApiKey(): String? {
-        return getEncryptedPrefsOrNull()
-            ?.getString(KEY_GOOGLE_MAPS_API_KEY, null)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-    }
-
-    fun saveGoogleMapsApiKey(apiKey: String?) {
-        val cleaned = apiKey?.trim().orEmpty()
-        val editor = getEncryptedPrefsOrNull()?.edit() ?: return
-        if (cleaned.isEmpty()) {
-            editor.remove(KEY_GOOGLE_MAPS_API_KEY).apply()
-        } else {
-            editor.putString(KEY_GOOGLE_MAPS_API_KEY, cleaned).apply()
-        }
-    }
-
     fun getWatchPreferences(): WatchPreferences {
         val placementName = settingsPrefs.getString(KEY_NEW_ITEM_PLACEMENT, NewItemPlacement.TOP.name)
         val placement = runCatching { NewItemPlacement.valueOf(placementName ?: "TOP") }
@@ -379,6 +362,5 @@ class CredentialStore(context: Context) {
         private const val KEY_SYNC_INTERVAL_SEC = "sync_interval_sec"
         private const val KEY_KITTY_CHANCE_BPS = "kitty_chance_bps"
         private const val KEY_KEEPEBBLE_ENABLED = "keepebble_module_enabled"
-        private const val KEY_GOOGLE_MAPS_API_KEY = "google_maps_api_key"
     }
 }

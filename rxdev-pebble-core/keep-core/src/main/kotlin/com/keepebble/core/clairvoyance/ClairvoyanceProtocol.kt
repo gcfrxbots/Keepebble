@@ -95,26 +95,7 @@ object ClairvoyanceProtocol {
         }
     }
 
-    enum class SpeedTier(
-        val code: UByte,
-        val label: String,
-        val radiusMeters: Int,
-    ) {
-        FOOT(0u, "On Foot", 500),
-        BIKE(1u, "Cycling / Jog", 1600),
-        CAR(2u, "City Driving", 4800),
-        HIGHWAY(3u, "Highway", 12000),
-        ;
-
-        companion object {
-            fun fromSpeedMetersPerSec(speedMps: Float): SpeedTier = when {
-                speedMps >= 22.0f -> HIGHWAY
-                speedMps >= 10.0f -> CAR
-                speedMps >= 3.0f -> BIKE
-                else -> FOOT
-            }
-        }
-    }
+    const val DEFAULT_SEARCH_RADIUS_M = 800
 
     data class NearbyPoi(
         val id: String,

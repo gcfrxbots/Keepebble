@@ -32,14 +32,13 @@ import com.keepebble.companion.clairvoyance.MapsNavigationSnapshot
 import com.keepebble.companion.clairvoyance.MapsNavigationTracker
 import com.keepebble.companion.clairvoyance.ParkingClearWorker
 import com.keepebble.companion.clairvoyance.PhoneHeadingTracker
-import com.keepebble.companion.data.CredentialStore
 import com.keepebble.companion.pebble.EmulatorBridgeClient
 import com.keepebble.companion.pebble.WatchMessageProcessor.Companion.getUInt
 import com.keepebble.companion.shutterbeam.RxShutterAccessibilityService
 import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
 import com.keepebble.core.clairvoyance.DestinationHintConfidence
-import com.keepebble.core.clairvoyance.GooglePlacesClient
 import com.keepebble.core.clairvoyance.MapsNavigationParser
+import com.keepebble.core.clairvoyance.OsmPlacesClient
 import io.rebble.pebblekit2.client.DefaultPebbleSender
 import io.rebble.pebblekit2.common.model.PebbleDictionary
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
@@ -83,7 +82,6 @@ data class ActiveDestination(
 data class ClairvoyanceUiState(
     val settings: ClairvoyanceSettings = ClairvoyanceSettings(),
     val watchActive: Boolean = false,
-    val hasApiKey: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val hasBackgroundLocationPermission: Boolean = false,
     val hasBluetoothPermission: Boolean = false,
@@ -92,8 +90,7 @@ data class ClairvoyanceUiState(
     val mapsAccessibilityEnabled: Boolean = false,
     val mapsNavDetected: Boolean = false,
     val activeDestinationName: String? = null,
-    val currentSpeedTier: ClairvoyanceProtocol.SpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT,
-    val searchRadiusMeters: Int = ClairvoyanceProtocol.SpeedTier.FOOT.radiusMeters,
+    val searchRadiusMeters: Int = ClairvoyanceProtocol.DEFAULT_SEARCH_RADIUS_M,
     val declinationDeg: Int = 0,
     val visiblePois: List<ClairvoyanceProtocol.NearbyPoi> = emptyList(),
     val lastFetchSource: String = "Standby",
@@ -102,17 +99,15 @@ data class ClairvoyanceUiState(
 
 /**
  * Clairvoyance module hosted inside RxDev Pebble Core.
- * Streams nearby Google Maps (or optional OSM fallback) POIs scaled by travel speed,
- * computes GeomagneticField declination for Watch true-north accuracy, and can optionally
- * stream phone heading in Car Auto or Phone Compass mode.
+ * Streams nearby OpenStreetMap POIs (Komoot Photon + Overpass), computes GeomagneticField
+ * declination for Watch true-north accuracy, and optionally streams phone heading.
  */
 class ClairvoyanceModule(
     context: Context,
     private val prefs: ClairvoyancePreferences,
-    private val credentialStore: CredentialStore,
     private val emulatorBridgeClient: EmulatorBridgeClient?,
     private val scope: CoroutineScope,
-    private val placesClient: GooglePlacesClient = GooglePlacesClient(),
+    private val placesClient: OsmPlacesClient = OsmPlacesClient(),
 ) : PebbleAppModule {
 
     private val appContext = context.applicationContext
@@ -134,7 +129,6 @@ class ClairvoyanceModule(
     private val _uiState = MutableStateFlow(
         ClairvoyanceUiState(
             settings = prefs.load(),
-            hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
             hasLocationPermission = checkLocationPermission(),
             hasBackgroundLocationPermission = checkBackgroundLocationPermission(),
             hasBluetoothPermission = checkBluetoothPermission(),
@@ -157,12 +151,6 @@ class ClairvoyanceModule(
     @Volatile
     private var autoExpandOnLaunch = false
     @Volatile
-    private var smoothedSpeedMps = 0f
-    @Volatile
-    private var activeSpeedTier = ClairvoyanceProtocol.SpeedTier.FOOT
-    @Volatile
-    private var lastTierUpgradeMs = 0L
-    @Volatile
     private var lastFetchLocation: Location? = null
     @Volatile
     private var lastFetchTimeMs = 0L
@@ -175,7 +163,7 @@ class ClairvoyanceModule(
     @Volatile
     private var activeDestination: ActiveDestination? = null
     @Volatile
-    private var manualRangeMeters: Int? = null
+    private var activeRadiusMeters: Int = ClairvoyanceProtocol.DEFAULT_SEARCH_RADIUS_M
     @Volatile
     private var lastFetchedRadiusMeters: Int = 0
     private var persistentSender: DefaultPebbleSender? = null
@@ -192,7 +180,7 @@ class ClairvoyanceModule(
     @Volatile
     private var pendingExternalNavRetry: Boolean = false
 
-    private fun effectiveRadiusMeters(): Int = manualRangeMeters ?: activeSpeedTier.radiusMeters
+    private fun effectiveRadiusMeters(): Int = activeRadiusMeters
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -230,7 +218,6 @@ class ClairvoyanceModule(
         _uiState.update {
             it.copy(
                 settings = freshSettings,
-                hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
                 hasLocationPermission = checkLocationPermission(),
                 hasBackgroundLocationPermission = checkBackgroundLocationPermission(),
                 hasBluetoothPermission = checkBluetoothPermission(),
@@ -320,11 +307,6 @@ class ClairvoyanceModule(
         scope.launch {
             applyCurrentSelectionAndSend()
         }
-    }
-
-    fun saveApiKey(apiKey: String?) {
-        credentialStore.saveGoogleMapsApiKey(apiKey)
-        refreshStateFromPrefs()
     }
 
     fun movePriority(index: Int, delta: Int) {
@@ -417,7 +399,11 @@ class ClairvoyanceModule(
             ClairvoyanceProtocol.MSG_W2P_SET_RANGE -> {
                 autoExpandOnLaunch = false
                 val requested = data.getUInt(ClairvoyanceProtocol.KEY_RANGE_M)?.toInt() ?: return
-                manualRangeMeters = if (requested <= 0) null else requested.coerceIn(100, 15_000)
+                activeRadiusMeters = if (requested <= 0) {
+                    ClairvoyanceProtocol.DEFAULT_SEARCH_RADIUS_M
+                } else {
+                    requested.coerceIn(100, 15_000)
+                }
                 applyRangeChange(effectiveRadiusMeters())
             }
             ClairvoyanceProtocol.MSG_W2P_FIND_NEW -> handleFindNewPois()
@@ -503,7 +489,6 @@ class ClairvoyanceModule(
             it.copy(
                 watchActive = true,
                 settings = st,
-                hasApiKey = !credentialStore.getGoogleMapsApiKey().isNullOrBlank(),
                 hasLocationPermission = hasPerm,
                 lastError = null,
             )
@@ -560,7 +545,7 @@ class ClairvoyanceModule(
         sessionStartedAtMs = 0L
         autoExpandOnLaunch = false
         excludedPoiIds.clear()
-        manualRangeMeters = null
+        activeRadiusMeters = ClairvoyanceProtocol.DEFAULT_SEARCH_RADIUS_M
         lastFetchedRadiusMeters = 0
         zoomDebounceJob?.cancel()
         zoomDebounceJob = null
@@ -584,25 +569,10 @@ class ClairvoyanceModule(
 
     private suspend fun handleLocationUpdate(location: Location, forceFetch: Boolean) {
         val decl = headingTracker.updateDeclination(location.latitude, location.longitude, location.altitude)
-
-        // Update EMA speed and SpeedTier with 10s hysteresis against brief stops at traffic lights
-        val rawSpeed = if (location.hasSpeed()) location.speed.coerceAtLeast(0f) else 0f
-        smoothedSpeedMps = smoothedSpeedMps * 0.65f + rawSpeed * 0.35f
-        val candidateTier = ClairvoyanceProtocol.SpeedTier.fromSpeedMetersPerSec(smoothedSpeedMps)
         val now = System.currentTimeMillis()
-        val nextTier = when {
-            candidateTier.code > activeSpeedTier.code -> {
-                lastTierUpgradeMs = now
-                candidateTier
-            }
-            candidateTier.code < activeSpeedTier.code && (now - lastTierUpgradeMs > 10_000L) -> candidateTier
-            else -> activeSpeedTier
-        }
-        val tierChanged = nextTier != activeSpeedTier
-        activeSpeedTier = nextTier
-        syncHeadingTrackerState(prefs.load())
-
         val settings = prefs.load()
+        syncHeadingTrackerState(settings)
+
         val activeRadius = effectiveRadiusMeters()
         val prevLoc = lastFetchLocation
         val movedMeters = if (prevLoc != null) prevLoc.distanceTo(location) else Float.MAX_VALUE
@@ -610,7 +580,6 @@ class ClairvoyanceModule(
         val elapsedMs = now - lastFetchTimeMs
         val shouldFetch = forceFetch ||
             cachedCandidates.isEmpty() ||
-            tierChanged ||
             movedMeters >= minRefetchDist ||
             elapsedMs >= 45_000L
 
@@ -621,7 +590,7 @@ class ClairvoyanceModule(
                     lastFetchLocation = location
                     lastFetchTimeMs = now
                     fetchJob = scope.launch(Dispatchers.IO) {
-                        fetchAndDispatchPois(location, decl, activeSpeedTier, settings)
+                        fetchAndDispatchPois(location, decl, settings)
                     }
                     launchedFetch = true
                 }
@@ -661,7 +630,7 @@ class ClairvoyanceModule(
                 lastFetchLocation = loc
                 lastFetchTimeMs = System.currentTimeMillis()
                 fetchJob = scope.launch(Dispatchers.IO) {
-                    fetchAndDispatchPois(loc, decl, activeSpeedTier, settings, radiusOverride = targetRadius)
+                    fetchAndDispatchPois(loc, decl, settings, radiusOverride = targetRadius)
                 }
             }
         }
@@ -695,7 +664,6 @@ class ClairvoyanceModule(
         _uiState.update {
             it.copy(
                 declinationDeg = decl,
-                currentSpeedTier = activeSpeedTier,
                 searchRadiusMeters = radius,
                 activeDestinationName = activeDestination?.name,
                 visiblePois = chosen,
@@ -706,7 +674,6 @@ class ClairvoyanceModule(
             sendStateAndPoisToWatch(
                 declinationDeg = decl,
                 rangeMeters = radius,
-                tier = activeSpeedTier,
                 headingMode = settings.headingMode.toUByte(),
                 pois = chosen,
             )
@@ -1121,26 +1088,7 @@ class ClairvoyanceModule(
             }
         }
 
-        // 2) Google Places Text Search (New) when API key is configured
-        val apiKey = credentialStore.getGoogleMapsApiKey()
-        if (!apiKey.isNullOrBlank()) {
-            val gRes = placesClient.searchTextGoogleMaps(
-                apiKey = apiKey,
-                query = query,
-                lat = loc.latitude,
-                lon = loc.longitude,
-                radiusMeters = 50_000,
-                maxResultCount = 5,
-            )
-            val gPick = MapsNavigationParser.pickBestDestinationCandidate(
-                gRes.getOrDefault(emptyList()),
-                displayName,
-                expectedRouteDistanceMeters,
-            )
-            if (gPick != null) return gPick
-        }
-
-        // 3) Komoot Photon text search fallback (works without API key)
+        // 2) Komoot Photon text search (free OpenStreetMap search)
         val pRes = placesClient.searchTextPhotonOsm(
             query = query,
             lat = loc.latitude,
@@ -1154,7 +1102,7 @@ class ClairvoyanceModule(
         )
         if (pPick != null) return pPick
 
-        // 4) Android Geocoder final fallback (good for raw street addresses)
+        // 3) Android Geocoder final fallback (good for raw street addresses)
         if (Geocoder.isPresent()) {
             @Suppress("DEPRECATION")
             val geoAddresses = runCatching {
@@ -1220,27 +1168,13 @@ class ClairvoyanceModule(
             .count { !it.isDestination && !it.isParking && it.id !in excludedPoiIds && it.distanceMeters <= radius }
 
         if (unseenCount < 5) {
-            val apiKey = credentialStore.getGoogleMapsApiKey()
-            val extraRes = if (!apiKey.isNullOrBlank()) {
-                placesClient.searchNearbyGoogleMapsRich(
-                    apiKey = apiKey,
-                    lat = loc.latitude,
-                    lon = loc.longitude,
-                    radiusMeters = radius,
-                    maxPois = maxOf(settings.maxPois, 40),
-                    priorityOrder = settings.resolvedPriorityOrder(),
-                )
-            } else if (settings.useOsmFallback) {
-                placesClient.searchNearbyOsmOverpass(
-                    lat = loc.latitude,
-                    lon = loc.longitude,
-                    radiusMeters = radius,
-                    limit = 160,
-                )
-            } else {
-                null
-            }
-            extraRes?.onSuccess { fresh ->
+            val extraRes = placesClient.searchNearbyOsmOverpass(
+                lat = loc.latitude,
+                lon = loc.longitude,
+                radiusMeters = radius,
+                limit = 160,
+            )
+            extraRes.onSuccess { fresh ->
                 val relFresh = ClairvoyanceProtocol.recalculateRelative(fresh, loc.latitude, loc.longitude)
                 val relExisting = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
                     .filter { it.distanceMeters <= 15_000 }
@@ -1261,60 +1195,20 @@ class ClairvoyanceModule(
     private suspend fun fetchAndDispatchPois(
         location: Location,
         decl: Int,
-        tier: ClairvoyanceProtocol.SpeedTier,
         settings: ClairvoyanceSettings,
         radiusOverride: Int? = null,
     ) {
         var radius = radiusOverride ?: effectiveRadiusMeters()
-        val apiKey = credentialStore.getGoogleMapsApiKey()
         var expandAttempts = 0
 
         while (true) {
-            var result: Result<List<ClairvoyanceProtocol.NearbyPoi>>
-            var sourceLabel: String
-
-            if (!apiKey.isNullOrBlank()) {
-                sourceLabel = "Google Maps"
-                result = placesClient.searchNearbyGoogleMapsRich(
-                    apiKey = apiKey,
-                    lat = location.latitude,
-                    lon = location.longitude,
-                    radiusMeters = radius,
-                    maxPois = settings.maxPois,
-                    priorityOrder = settings.resolvedPriorityOrder(),
-                )
-                if (result.isFailure && settings.useOsmFallback) {
-                    Log.w(TAG, "Google Maps failed (${result.exceptionOrNull()?.message}); falling back to OpenStreetMap")
-                    val osmRes = placesClient.searchNearbyOpenStreetMap(
-                        lat = location.latitude,
-                        lon = location.longitude,
-                        radiusMeters = radius,
-                        limit = 160,
-                    )
-                    if (osmRes.isSuccess) {
-                        result = osmRes
-                        sourceLabel = "OpenStreetMap (fallback)"
-                    }
-                }
-            } else if (settings.useOsmFallback) {
-                sourceLabel = "OpenStreetMap"
-                result = placesClient.searchNearbyOpenStreetMap(
-                    lat = location.latitude,
-                    lon = location.longitude,
-                    radiusMeters = radius,
-                    limit = 160,
-                )
-            } else {
-                autoExpandOnLaunch = false
-                sendStatus(ClairvoyanceProtocol.STATUS_NEEDS_API_KEY, "Add Maps Key in Core")
-                _uiState.update {
-                    it.copy(
-                        lastFetchSource = "API Key required",
-                        lastError = "Add a Google Maps API Key or enable OpenStreetMap fallback",
-                    )
-                }
-                return
-            }
+            val sourceLabel = "OpenStreetMap"
+            val result = placesClient.searchNearbyOpenStreetMap(
+                lat = location.latitude,
+                lon = location.longitude,
+                radiusMeters = radius,
+                limit = 160,
+            )
 
             if (result.isSuccess) {
                 val candidates = result.getOrThrow()
@@ -1345,7 +1239,7 @@ class ClairvoyanceModule(
                 if (shouldContinueExpand) {
                     val nextRadius = AUTO_EXPAND_STEPS.firstOrNull { it > radius }
                     if (nextRadius != null) {
-                        manualRangeMeters = nextRadius
+                        activeRadiusMeters = nextRadius
                         radius = nextRadius
                         expandAttempts++
                         delay(150L)
@@ -1359,7 +1253,6 @@ class ClairvoyanceModule(
                 _uiState.update {
                     it.copy(
                         declinationDeg = decl,
-                        currentSpeedTier = tier,
                         searchRadiusMeters = radius,
                         activeDestinationName = activeDestination?.name,
                         visiblePois = chosen,
@@ -1372,7 +1265,6 @@ class ClairvoyanceModule(
                     sendStateAndPoisToWatch(
                         declinationDeg = decl,
                         rangeMeters = radius,
-                        tier = tier,
                         headingMode = settings.headingMode.toUByte(),
                         pois = chosen,
                     )
@@ -1407,8 +1299,6 @@ class ClairvoyanceModule(
     private fun formatShortWatchError(err: Throwable): String {
         val msg = err.message.orEmpty()
         return when {
-            msg.contains("HTTP 403", ignoreCase = true) -> "Maps API 403 (check key)"
-            msg.contains("HTTP 400", ignoreCase = true) -> "Maps API 400 (check key)"
             msg.contains("HTTP 429", ignoreCase = true) -> "Map busy, tap Select"
             err is java.net.UnknownHostException -> "No internet"
             err is java.net.SocketTimeoutException -> "Map timeout, tap Select"
@@ -1469,7 +1359,6 @@ class ClairvoyanceModule(
     private suspend fun sendStateAndPoisToWatch(
         declinationDeg: Int,
         rangeMeters: Int,
-        tier: ClairvoyanceProtocol.SpeedTier,
         headingMode: UByte,
         pois: List<ClairvoyanceProtocol.NearbyPoi>,
     ) = batchSendMutex.withLock {
@@ -1483,7 +1372,7 @@ class ClairvoyanceModule(
                 ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_POI_BATCH),
                 ClairvoyanceProtocol.KEY_DECLINATION to PebbleDictionaryItem.Int16(declinationDeg.toShort()),
                 ClairvoyanceProtocol.KEY_RANGE_M to PebbleDictionaryItem.UInt16(rangeMeters.coerceIn(50, 65535).toUShort()),
-                ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(tier.code),
+                ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(0u),
                 ClairvoyanceProtocol.KEY_HEADING_MODE to PebbleDictionaryItem.UInt8(headingMode),
                 ClairvoyanceProtocol.KEY_MAX_POIS to PebbleDictionaryItem.UInt8(currentMaxPois.toUByte()),
                 ClairvoyanceProtocol.KEY_KEEP_BACKLIGHT to PebbleDictionaryItem.UInt8(keepBacklightByte),
@@ -1539,8 +1428,7 @@ class ClairvoyanceModule(
     }
 
     private fun buildSummary(state: ClairvoyanceUiState): PebbleModuleSummary {
-        val hasSource = state.hasApiKey || state.settings.useOsmFallback
-        val ready = state.hasLocationPermission && hasSource
+        val ready = state.hasLocationPermission
 
         val (status, label) = when {
             !state.settings.enabled -> ModuleStatus.PAUSED to "Paused"
@@ -1552,9 +1440,8 @@ class ClairvoyanceModule(
         val metric = when {
             !state.settings.enabled -> "Watch routing paused in Core"
             !state.hasLocationPermission -> "Grant Location permission in Core"
-            !hasSource -> "Add Google Maps API key or enable OSM"
-            state.watchActive -> "${state.visiblePois.size} POIs · ${state.currentSpeedTier.label} (${ClairvoyanceProtocol.formatDistanceImperial(state.searchRadiusMeters)})"
-            else -> "${if (state.hasApiKey) "Google Maps" else "OpenStreetMap"} · Ready"
+            state.watchActive -> "${state.visiblePois.size} POIs · ${ClairvoyanceProtocol.formatDistanceImperial(state.searchRadiusMeters)}"
+            else -> "OpenStreetMap · Ready"
         }
 
         return PebbleModuleSummary(

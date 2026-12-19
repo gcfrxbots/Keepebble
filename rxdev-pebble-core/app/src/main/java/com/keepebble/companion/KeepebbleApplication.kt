@@ -5,9 +5,7 @@ import android.util.Log
 import com.keepebble.companion.clairvoyance.ClairvoyancePreferences
 import com.keepebble.companion.core.ClairvoyanceModule
 import com.keepebble.companion.core.KeepebbleModule
-import com.keepebble.companion.core.ModuleStatus
 import com.keepebble.companion.core.PebbleCoreRouter
-import com.keepebble.companion.core.PebbleModuleSummary
 import com.keepebble.companion.core.ShutterbeamModule
 import com.keepebble.companion.data.CredentialStore
 import com.keepebble.companion.data.KeepRepository
@@ -121,7 +119,6 @@ class KeepebbleApplication : Application() {
         clairvoyanceModule = ClairvoyanceModule(
             context = this,
             prefs = clairvoyancePreferences,
-            credentialStore = credentialStore,
             emulatorBridgeClient = emulatorBridgeClient,
             scope = applicationScope,
         )
@@ -129,19 +126,6 @@ class KeepebbleApplication : Application() {
         pebbleCoreRouter.registerModule(keepebbleModule)
         pebbleCoreRouter.registerModule(shutterbeamModule)
         pebbleCoreRouter.registerModule(clairvoyanceModule)
-        pebbleCoreRouter.registerPlaceholder(
-            PebbleModuleSummary(
-                id = "slot_future_2",
-                name = "Upcoming Pebble App",
-                subtitle = "Reserved RxDev Module Slot",
-                watchappUuid = null,
-                status = ModuleStatus.COMING_SOON,
-                statusLabel = "Open Slot",
-                detailMetric = "Concurrent UUID routing ready",
-                isEnabled = false,
-                isPlaceholder = true,
-            ),
-        )
 
         emulatorBridgeClient.attachProcessor(watchMessageProcessor)
         emulatorBridgeClient.attachRouter(pebbleCoreRouter)

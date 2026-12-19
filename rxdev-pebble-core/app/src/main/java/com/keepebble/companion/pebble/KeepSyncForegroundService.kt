@@ -123,7 +123,7 @@ class KeepSyncForegroundService : Service() {
                 "Watch Sync Service",
                 NotificationManager.IMPORTANCE_MIN,
             ).apply {
-                description = "Keeps Google Keep syncing reliably with your Pebble smartwatch"
+                description = "Keeps RxDev Pebble apps connected reliably with your Pebble smartwatch"
                 setShowBadge(false)
                 enableLights(false)
                 enableVibration(false)

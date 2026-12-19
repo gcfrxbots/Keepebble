@@ -3,6 +3,7 @@ package com.keepebble.companion.ui
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -628,12 +629,6 @@ private fun RxDevPebbleCoreApp(
                 onMaxPoisChange = { count ->
                     clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(6, 64)) }
                 },
-                onToggleOsmFallback = { useOsm ->
-                    clairvoyanceModule.updateSettings { it.copy(useOsmFallback = useOsm) }
-                },
-                onSaveApiKey = { key ->
-                    clairvoyanceModule.saveApiKey(key)
-                },
                 onOpenNavAccessSettings = {
                     context.startActivity(
                         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
@@ -886,7 +881,7 @@ private fun DashboardScreen(
                                     if (activeSessionCount > 0) {
                                         append(" · $activeSessionCount open on watch")
                                     } else {
-                                        append(" · Concurrent UUID routing ready")
+                                        append(" · v${updateState.installedCoreVersionName}")
                                     }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -1288,6 +1283,10 @@ private fun ShutterbeamScreen(
     onToggleHighFps: () -> Unit,
 ) {
     val settings = state.settings
+    val context = LocalContext.current
+    val detectedCameraPkg = remember(context) {
+        RxShutterAccessibilityService.resolveDefaultCameraPackage(context)
+    }
     var cameraPkgInput by remember(settings.cameraPackage) { mutableStateOf(settings.cameraPackage) }
     val presets = remember {
         listOf(
@@ -1416,7 +1415,18 @@ private fun ShutterbeamScreen(
                                 cameraPkgInput = it
                                 onCameraPackageChange(it)
                             },
-                            label = { Text("Stock Camera Package (Xiaomi: com.android.camera)") },
+                            label = { Text("Camera Package (blank = Auto)") },
+                            placeholder = { Text(detectedCameraPkg ?: "Auto-detect default camera") },
+                            supportingText = {
+                                Text(
+                                    if (cameraPkgInput.isBlank()) {
+                                        "Auto-detected: ${detectedCameraPkg ?: "System default camera"}"
+                                    } else {
+                                        "Custom package override (clear to auto-detect)"
+                                    },
+                                    color = RxTextSecondary,
+                                )
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1623,6 +1633,10 @@ private fun WatchConnectionScreen(
             0 to "Max",
         )
     }
+    val context = LocalContext.current
+    val isDebugBuild = remember(context) {
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
     var showDevBridge by remember { mutableStateOf(bridgeEnabled) }
     Scaffold(
         containerColor = RxBgDark,
@@ -1662,74 +1676,76 @@ private fun WatchConnectionScreen(
                             }
                         }
 
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+                        if (isDebugBuild) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
 
-                        TextButton(
-                            onClick = { showDevBridge = !showDevBridge },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = if (showDevBridge) "Hide Developer Bridge" else "Developer Bridge (Emulator Testing)",
-                                color = RxTextSecondary,
-                            )
-                        }
-
-                        if (showDevBridge) {
-                            Row(
+                            TextButton(
+                                onClick = { showDevBridge = !showDevBridge },
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Pebble Emulator Bridge (Dev)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                Text(
+                                    text = if (showDevBridge) "Hide Developer Bridge" else "Developer Bridge (Emulator Testing)",
+                                    color = RxTextSecondary,
+                                )
+                            }
+
+                            if (showDevBridge) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Pebble Emulator Bridge (Dev)", fontWeight = FontWeight.Medium, color = RxTextPrimary)
+                                        Text(
+                                            "Connect directly to Docker emery emulator",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RxTextSecondary,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = bridgeEnabled,
+                                        onCheckedChange = onToggleBridge,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = RxRed,
+                                        ),
+                                    )
+                                }
+                                if (bridgeEnabled) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = bridgeUrl,
+                                        onValueChange = onBridgeUrlChange,
+                                        label = { Text("Bridge URL") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Spacer(Modifier.height(10.dp))
                                     Text(
-                                        "Connect directly to Docker emery emulator",
+                                        "Simulated BLE Bitrate Cap (matches phone ↔ watch speed)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = RxTextSecondary,
                                     )
-                                }
-                                Switch(
-                                    checked = bridgeEnabled,
-                                    onCheckedChange = onToggleBridge,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = RxRed,
-                                    ),
-                                )
-                            }
-                            if (bridgeEnabled) {
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = bridgeUrl,
-                                    onValueChange = onBridgeUrlChange,
-                                    label = { Text("Bridge URL") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    "Simulated BLE Bitrate Cap (matches phone ↔ watch speed)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RxTextSecondary,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    bleOptions.forEach { (bps, label) ->
-                                        FilterChip(
-                                            selected = bleThrottleBps == bps,
-                                            onClick = { onBleThrottleChange(bps) },
-                                            label = { Text(label) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = RxRed,
-                                                selectedLabelColor = Color.White,
-                                                containerColor = RxCharcoalElevated,
-                                                labelColor = RxTextSecondary,
-                                            ),
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        bleOptions.forEach { (bps, label) ->
+                                            FilterChip(
+                                                selected = bleThrottleBps == bps,
+                                                onClick = { onBleThrottleChange(bps) },
+                                                label = { Text(label) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = RxRed,
+                                                    selectedLabelColor = Color.White,
+                                                    containerColor = RxCharcoalElevated,
+                                                    labelColor = RxTextSecondary,
+                                                ),
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2815,8 +2831,6 @@ private fun ClairvoyanceScreen(
     onHeadingModeChange: (Int) -> Unit,
     onToggleKeepBacklight: (Boolean) -> Unit,
     onMaxPoisChange: (Int) -> Unit,
-    onToggleOsmFallback: (Boolean) -> Unit,
-    onSaveApiKey: (String?) -> Unit,
     onOpenNavAccessSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onClearDestination: () -> Unit,
@@ -2830,7 +2844,6 @@ private fun ClairvoyanceScreen(
     onClearSavedParking: () -> Unit,
 ) {
     val settings = state.settings
-    var apiKeyInput by remember { mutableStateOf("") }
     var maxPoisSlider by remember(settings.maxPois) { mutableStateOf(settings.maxPois.toFloat()) }
     var btPickerExpanded by remember { mutableStateOf(false) }
 
@@ -2872,7 +2885,7 @@ private fun ClairvoyanceScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Clairvoyance HUD", fontWeight = FontWeight.Bold, color = RxTextPrimary)
                                 Text(
-                                    text = "${state.currentSpeedTier.label} · ${
+                                    text = "${
                                         ClairvoyanceProtocol.formatDistanceImperial(state.searchRadiusMeters)
                                     } range · ${state.visiblePois.size} POIs",
                                     style = MaterialTheme.typography.bodySmall,
@@ -2943,7 +2956,7 @@ private fun ClairvoyanceScreen(
                         if (!state.hasLocationPermission) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Precise GPS permission is needed to find nearby Google Maps landmarks and adapt range to your travel speed.",
+                                "Precise GPS permission is needed to find nearby landmarks and save parking locations.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RxTextSecondary,
                             )
@@ -3035,87 +3048,6 @@ private fun ClairvoyanceScreen(
                                 inactiveTrackColor = RxCharcoalElevated,
                             ),
                         )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = RxBorder)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("OpenStreetMap Fallback", color = RxTextPrimary)
-                                Text(
-                                    "Query free Overpass API if no Google Maps API key is saved or quota is hit",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RxTextSecondary,
-                                )
-                            }
-                            Switch(
-                                checked = settings.useOsmFallback,
-                                onCheckedChange = onToggleOsmFallback,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = RxRed,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                RxCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Google Maps Places API", fontWeight = FontWeight.Bold, color = RxTextPrimary)
-                            StatusPill(
-                                label = if (state.hasApiKey) "Key Saved" else "No Key",
-                                textColor = if (state.hasApiKey) RxActiveGreen else RxTextSecondary,
-                                containerColor = if (state.hasApiKey) RxActiveGreenBg else RxCharcoalElevated,
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Stored encrypted in Android Keystore. Enables Google Maps Places Nearby Search (New) with OpenStreetMap fallback when blank.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RxTextSecondary,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = apiKeyInput,
-                            onValueChange = { apiKeyInput = it },
-                            label = { Text(if (state.hasApiKey) "Replace Google Maps API Key" else "Google Maps API Key") },
-                            placeholder = { Text("AIza...") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    onSaveApiKey(apiKeyInput.trim())
-                                    apiKeyInput = ""
-                                },
-                                enabled = apiKeyInput.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = RxRed, contentColor = Color.White),
-                            ) {
-                                Text("Save Key")
-                            }
-                            if (state.hasApiKey) {
-                                OutlinedButton(
-                                    onClick = { onSaveApiKey(null) },
-                                    border = BorderStroke(1.dp, RxBorder),
-                                ) {
-                                    Text("Clear Key")
-                                }
-                            }
-                        }
                     }
                 }
             }

@@ -25,8 +25,23 @@
 
     <queries>
         <package android:name="com.android.camera" />
+        <package android:name="com.android.camera2" />
         <package android:name="com.miui.camera" />
+        <package android:name="com.google.android.GoogleCamera" />
+        <package android:name="com.sec.android.app.camera" />
+        <package android:name="com.oplus.camera" />
+        <package android:name="com.oneplus.camera" />
+        <package android:name="com.motorola.camera3" />
+        <package android:name="com.motorola.cameraone" />
+        <package android:name="com.nothing.camera" />
+        <package android:name="com.sonyericsson.android.camera" />
+        <package android:name="com.asus.camera" />
+        <package android:name="com.huawei.camera" />
+        <package android:name="app.grapheneos.camera" />
+        <package android:name="net.sourceforge.opencamera" />
         <package android:name="com.getpebble.android.basalt" />
+        <package android:name="com.getpebble.android" />
+        <package android:name="io.rebble.pebble" />
         <package android:name="coredevices.coreapp" />
         <package android:name="com.google.android.apps.maps" />
         <intent>

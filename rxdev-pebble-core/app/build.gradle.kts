@@ -16,16 +16,33 @@ android {
         applicationId = "com.keepebble.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.10.4"
+        versionCode = 18
+        versionName = "1.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        val ksPath = providers.gradleProperty("RXDEV_STORE_FILE").orNull
+            ?: System.getenv("RXDEV_STORE_FILE")
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = providers.gradleProperty("RXDEV_STORE_PASSWORD").orNull
+                    ?: System.getenv("RXDEV_STORE_PASSWORD")
+                keyAlias = providers.gradleProperty("RXDEV_KEY_ALIAS").orNull
+                    ?: System.getenv("RXDEV_KEY_ALIAS")
+                keyPassword = providers.gradleProperty("RXDEV_KEY_PASSWORD").orNull
+                    ?: System.getenv("RXDEV_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

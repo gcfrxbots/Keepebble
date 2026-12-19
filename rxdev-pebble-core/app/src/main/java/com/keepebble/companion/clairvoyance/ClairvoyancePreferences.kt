@@ -9,7 +9,6 @@ data class ClairvoyanceSettings(
     val headingMode: Int = ClairvoyanceProtocol.HEADING_WATCH.toInt(),
     val keepBacklightOn: Boolean = true,
     val maxPois: Int = 24,
-    val useOsmFallback: Boolean = true,
     val priorityOrderIds: List<String> = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER.map { it.id },
     val parkingBtAddress: String? = null,
     val parkingBtName: String? = null,
@@ -75,7 +74,6 @@ class ClairvoyancePreferences(context: Context) {
             headingMode = normalizedHeadingMode,
             keepBacklightOn = prefs.getBoolean(KEY_KEEP_BACKLIGHT, true),
             maxPois = prefs.getInt(KEY_MAX_POIS, 24).coerceIn(6, 64),
-            useOsmFallback = prefs.getBoolean(KEY_USE_OSM_FALLBACK, true),
             priorityOrderIds = ClairvoyanceSettings.normalizePriorityIds(rawOrder),
             parkingBtAddress = prefs.getString(KEY_PARKING_BT_ADDR, null)?.takeIf { it.isNotBlank() },
             parkingBtName = prefs.getString(KEY_PARKING_BT_NAME, null)?.takeIf { it.isNotBlank() },
@@ -106,7 +104,6 @@ class ClairvoyancePreferences(context: Context) {
             .putInt(KEY_HEADING_MODE, next.headingMode)
             .putBoolean(KEY_KEEP_BACKLIGHT, next.keepBacklightOn)
             .putInt(KEY_MAX_POIS, next.maxPois)
-            .putBoolean(KEY_USE_OSM_FALLBACK, next.useOsmFallback)
             .putString(KEY_PRIORITY_ORDER, normalizedOrder.joinToString(","))
             .putString(KEY_PARKING_BT_ADDR, next.parkingBtAddress)
             .putString(KEY_PARKING_BT_NAME, next.parkingBtName)
@@ -133,7 +130,6 @@ class ClairvoyancePreferences(context: Context) {
         private const val KEY_HEADING_MODE = "heading_mode"
         private const val KEY_KEEP_BACKLIGHT = "keep_backlight_on"
         private const val KEY_MAX_POIS = "max_pois"
-        private const val KEY_USE_OSM_FALLBACK = "use_osm_fallback"
         private const val KEY_PRIORITY_ORDER = "priority_order"
         private const val KEY_PARKING_BT_ADDR = "parking_bt_addr"
         private const val KEY_PARKING_BT_NAME = "parking_bt_name"

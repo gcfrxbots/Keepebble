@@ -21,6 +21,101 @@ static void trigger_soft_tick_vibe(void) {
   vibes_enqueue_custom_pattern((VibePattern){ .durations = segs, .num_segments = 1 });
 }
 
+#if PBL_API_EXISTS(touch_service_subscribe)
+#define TOUCH_DRAG_SLOP_PX 8
+#define TOUCH_HOLD_DELAY_MS 140
+static bool s_touch_active = false;
+static bool s_touch_dragging = false;
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static int16_t s_touch_prev_x = 0;
+static AppTimer *s_touch_hold_timer = NULL;
+
+static void cancel_touch_hold_timer(void) {
+  if (s_touch_hold_timer) {
+    app_timer_cancel(s_touch_hold_timer);
+    s_touch_hold_timer = NULL;
+  }
+}
+
+static void touch_hold_timer_cb(void *ctx) {
+  (void)ctx;
+  s_touch_hold_timer = NULL;
+  if (!s_touch_active || s_touch_dragging) return;
+  if (window_stack_get_top_window() != s_window) return;
+  int16_t focused = compass_ui_get_focused_poi_index();
+  if (focused >= 0) {
+    const ClairvoyanceState *st = poi_store_get();
+    if (focused < st->poi_count) {
+      compass_ui_start_dest_hold((uint8_t)focused, st->pois[focused].is_destination);
+    }
+  }
+}
+
+static void compass_touch_handler(const TouchEvent *event, void *context) {
+  (void)context;
+  if (!event || !s_window || window_stack_get_top_window() != s_window) return;
+
+  switch (event->type) {
+    case TouchEvent_Touchdown: {
+      cancel_touch_hold_timer();
+      compass_ui_cancel_dest_hold();
+      s_touch_active = false;
+      s_touch_dragging = false;
+      if (event->non_navigational) return;
+
+      s_touch_active = true;
+      s_touch_start_x = event->x;
+      s_touch_start_y = event->y;
+      s_touch_prev_x = event->x;
+
+      if (compass_ui_get_focused_poi_index() >= 0) {
+        s_touch_hold_timer = app_timer_register(TOUCH_HOLD_DELAY_MS, touch_hold_timer_cb, NULL);
+      }
+      break;
+    }
+    case TouchEvent_PositionUpdate: {
+      if (!s_touch_active) return;
+      int16_t dx_total = event->x - s_touch_start_x;
+      int16_t dy_total = event->y - s_touch_start_y;
+      int16_t abs_dx = (dx_total < 0) ? -dx_total : dx_total;
+      int16_t abs_dy = (dy_total < 0) ? -dy_total : dy_total;
+
+      if (!s_touch_dragging && (abs_dx >= TOUCH_DRAG_SLOP_PX || abs_dy >= TOUCH_DRAG_SLOP_PX)) {
+        s_touch_dragging = true;
+        cancel_touch_hold_timer();
+        compass_ui_cancel_dest_hold();
+        compass_ui_touch_pan_begin();
+      }
+      if (s_touch_dragging) {
+        int16_t step_dx = event->x - s_touch_prev_x;
+        s_touch_prev_x = event->x;
+        if (step_dx != 0) {
+          compass_ui_touch_pan_by(step_dx);
+        }
+      }
+      break;
+    }
+    case TouchEvent_Liftoff:
+    default: {
+      bool was_active = s_touch_active;
+      bool was_dragging = s_touch_dragging;
+      s_touch_active = false;
+      s_touch_dragging = false;
+      cancel_touch_hold_timer();
+      bool hold_completed = compass_ui_cancel_dest_hold();
+      if (was_dragging) {
+        compass_ui_touch_pan_end();
+      } else if (was_active && !hold_completed && compass_ui_has_manual_offset()) {
+        trigger_soft_tick_vibe();
+        compass_ui_reset_manual_offset();
+      }
+      break;
+    }
+  }
+}
+#endif
+
 static int find_range_index(uint16_t current_m) {
   int best_idx = 1;
   int32_t best_diff = 100000;
@@ -149,6 +244,7 @@ static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
   int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
   if (elapsed_ms < 450) {
     trigger_soft_tick_vibe();
+    compass_ui_reset_manual_offset();
     compass_menu_show(on_menu_find_new_cb, on_menu_save_parking_cb,
                       on_menu_heading_mode_cb, on_menu_max_pois_cb,
                       on_menu_refresh_cb);
@@ -224,6 +320,9 @@ static void init(void) {
 
   compass_service_set_heading_filter(TRIG_MAX_ANGLE / 180);
   compass_service_subscribe(compass_heading_cb);
+#if PBL_API_EXISTS(touch_service_subscribe)
+  touch_service_subscribe(compass_touch_handler, NULL);
+#endif
 
   s_window = window_create();
   window_set_background_color(s_window, GColorFromRGB(0xFF, 0xFF, 0xAA));
@@ -239,6 +338,10 @@ static void init(void) {
 
 static void deinit(void) {
   light_enable(false);
+#if PBL_API_EXISTS(touch_service_subscribe)
+  cancel_touch_hold_timer();
+  touch_service_unsubscribe();
+#endif
   compass_service_unsubscribe();
   compass_menu_deinit();
   comm_send_stop();

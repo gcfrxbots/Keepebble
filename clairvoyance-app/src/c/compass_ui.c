@@ -22,9 +22,13 @@ static GBitmap *s_quest_small_bmp = NULL;
 static ClairvoyanceDestConfirmCb s_dest_cb = NULL;
 static ClairvoyanceDestCancelCb s_cancel_cb = NULL;
 
+static int32_t s_sensor_heading_tenth = 0;
+static int32_t s_manual_offset_tenth = 0;
 static int32_t s_target_heading_tenth = 0;
 static int32_t s_mid_heading_tenth = 0;
 static int32_t s_display_heading_tenth = 0;
+static bool s_touch_panning = false;
+static uint16_t s_recenter_ticks = 0;
 static uint16_t s_target_range_m = 500;
 static uint16_t s_display_range_m = 500;
 static uint8_t s_zoom_anim_step = 0;
@@ -44,7 +48,8 @@ static uint16_t s_custom_toast_ticks = 0;
 static bool s_needs_calib_hint = false;
 static AppTimer *s_anim_timer = NULL;
 
-#define DEST_HOLD_TOTAL_MS 2000
+#define DEST_HOLD_TOTAL_MS   2000
+#define RECENTER_IDLE_TICKS  180  // ~6 seconds after last touch before gliding back to live heading
 
 typedef struct {
   uint8_t idx;
@@ -148,6 +153,16 @@ static void anim_timer_cb(void *ctx) {
       keep_going = true;
     }
   }
+  if (s_manual_offset_tenth != 0 && !s_touch_panning && !s_hold_active) {
+    if (s_recenter_ticks > 0) {
+      s_recenter_ticks--;
+      if (s_recenter_ticks == 0) {
+        s_manual_offset_tenth = 0;
+        s_target_heading_tenth = s_sensor_heading_tenth;
+      }
+      keep_going = true;
+    }
+  }
   if (s_hold_active) {
     s_hold_elapsed_ms += ANIM_STEP_MS;
     if (s_hold_elapsed_ms >= DEST_HOLD_TOTAL_MS) {
@@ -175,6 +190,9 @@ static void anim_timer_cb(void *ctx) {
 
 void compass_ui_init(Layer *view_layer) {
   s_layer = view_layer;
+  s_manual_offset_tenth = 0;
+  s_touch_panning = false;
+  s_recenter_ticks = 0;
   s_focused_poi_idx = -1;
   s_hold_active = false;
   s_hold_completed = false;
@@ -218,26 +236,81 @@ void compass_ui_deinit(void) {
 void compass_ui_set_heading(int32_t target_heading_tenth, bool needs_calib_hint) {
   s_needs_calib_hint = needs_calib_hint;
   int32_t wrapped = wrap_tenth(target_heading_tenth);
-  int32_t jitter = shortest_arc_tenth(wrapped, s_target_heading_tenth);
+  int32_t jitter = shortest_arc_tenth(wrapped, s_sensor_heading_tenth);
   if (jitter > -30 && jitter < 30) {
     // 3.0 deg stationary deadband blends gently to silence hand jitter
-    s_target_heading_tenth = wrap_tenth(s_target_heading_tenth + (jitter / 6));
+    s_sensor_heading_tenth = wrap_tenth(s_sensor_heading_tenth + (jitter / 6));
   } else {
-    s_target_heading_tenth = wrapped;
+    s_sensor_heading_tenth = wrapped;
   }
+  s_target_heading_tenth = wrap_tenth(s_sensor_heading_tenth + s_manual_offset_tenth);
+
   int16_t d1 = (int16_t)shortest_arc_tenth(s_target_heading_tenth, s_mid_heading_tenth);
   int16_t d2 = (int16_t)shortest_arc_tenth(s_mid_heading_tenth, s_display_heading_tenth);
   if (d1 >= -3 && d1 <= 3 && d2 >= -3 && d2 <= 3 &&
       s_display_range_m == s_target_range_m &&
       s_zoom_anim_step == 0 && s_range_badge_ticks == 0 &&
       !s_hold_active && s_dest_toast_ticks == 0 &&
-      s_custom_toast_ticks == 0 && s_dest_cooldown_ticks == 0) {
+      s_custom_toast_ticks == 0 && s_dest_cooldown_ticks == 0 &&
+      s_recenter_ticks == 0) {
     s_mid_heading_tenth = s_target_heading_tenth;
     s_display_heading_tenth = s_target_heading_tenth;
     if (s_layer) layer_mark_dirty(s_layer);
   } else if (!s_anim_timer) {
     s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
   }
+}
+
+void compass_ui_touch_pan_begin(void) {
+  s_touch_panning = true;
+  s_recenter_ticks = RECENTER_IDLE_TICKS;
+  if (!s_anim_timer) {
+    s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
+  }
+}
+
+void compass_ui_touch_pan_by(int16_t dx_px) {
+  if (dx_px == 0) return;
+  // 3.0 px/deg -> 10 tenth-deg per 3 px; negative dx (drag left) rotates heading clockwise (+)
+  int32_t delta_tenth = -((int32_t)dx_px * 10) / 3;
+  if (delta_tenth == 0) {
+    delta_tenth = (dx_px < 0) ? 3 : -3;
+  }
+  s_manual_offset_tenth = wrap_tenth(s_manual_offset_tenth + delta_tenth);
+  s_target_heading_tenth = wrap_tenth(s_sensor_heading_tenth + s_manual_offset_tenth);
+  s_mid_heading_tenth = s_target_heading_tenth;
+  s_display_heading_tenth = s_target_heading_tenth;
+  s_recenter_ticks = RECENTER_IDLE_TICKS;
+  if (!s_anim_timer) {
+    s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
+  }
+  if (s_layer) layer_mark_dirty(s_layer);
+}
+
+void compass_ui_touch_pan_end(void) {
+  s_touch_panning = false;
+  if (s_manual_offset_tenth != 0) {
+    s_recenter_ticks = RECENTER_IDLE_TICKS;
+    if (!s_anim_timer) {
+      s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
+    }
+  }
+}
+
+bool compass_ui_has_manual_offset(void) {
+  return s_manual_offset_tenth != 0;
+}
+
+void compass_ui_reset_manual_offset(void) {
+  s_touch_panning = false;
+  if (s_manual_offset_tenth == 0 && s_recenter_ticks == 0) return;
+  s_manual_offset_tenth = 0;
+  s_recenter_ticks = 0;
+  s_target_heading_tenth = s_sensor_heading_tenth;
+  if (!s_anim_timer) {
+    s_anim_timer = app_timer_register(ANIM_STEP_MS, anim_timer_cb, NULL);
+  }
+  if (s_layer) layer_mark_dirty(s_layer);
 }
 
 void compass_ui_sync_range(uint16_t range_m) {
@@ -858,6 +931,11 @@ void compass_ui_draw(Layer *layer, GContext *ctx) {
     graphics_context_set_text_color(ctx, accent_bronze);
     graphics_draw_text(ctx, range_msg, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
                        GRect(12, EMERY_H - 32, EMERY_W - 24, 18),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  } else if (s_manual_offset_tenth != 0) {
+    graphics_context_set_text_color(ctx, accent_bronze);
+    graphics_draw_text(ctx, "Free look · Tap to center", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(10, EMERY_H - 31, EMERY_W - 20, 16),
                        GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   } else if (s_needs_calib_hint && st->heading_mode != HEADING_PHONE) {
     graphics_context_set_text_color(ctx, accent_bronze);

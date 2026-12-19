@@ -2,7 +2,7 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-19T03:10:54Z",
+    "updatedAtUtc":  "2026-12-19T18:06:39Z",
     "core":  {
                  "versionCode":  18,
                  "versionName":  "1.11.0",
@@ -10,7 +10,7 @@
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
                  "sha256":  "26f8d76d8267812a5c409a2fe682cdb64aaca743bd156b7857ba8dbfa848b7f6",
                  "sizeBytes":  13446714,
-                 "notes":  "v1.11.0: Universal Android release polish, auto-detect stock camera, OpenStreetMap-only Clairvoyance (no API key), fixed manual zoom range"
+                 "notes":  "RxDev Pebble Core release"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.8.0",
+                          "version":  "1.9.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "4c1975e411b63d1131b142e425795903890e650f2063f7404d9837e116a2fcb5",
-                          "sizeBytes":  36471,
-                          "notes":  "Clairvoyance Skyrim compass release"
+                          "sha256":  "7e426ae95b71f4d4cafa621477f4e4e1116ef95adcc4a938c9bec5430fb4cbc6",
+                          "sizeBytes":  37622,
+                          "notes":  "v1.9.0: Add touchscreen swipe-to-look compass rotation and press-and-hold destination selection"
                       }
                   ]
 }

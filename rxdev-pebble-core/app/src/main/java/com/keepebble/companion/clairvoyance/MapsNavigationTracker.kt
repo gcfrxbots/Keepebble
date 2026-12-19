@@ -268,14 +268,9 @@ object MapsNavigationTracker {
         val uiQuery = uiDestQuery
         val nHint = notifDestHint
 
-        val useNotifHighInsteadOfUi = uiName == null || (
-            nHint != null &&
-                notifConfidence == DestinationHintConfidence.HIGH &&
-                notifUpdatedAtMs > uiDestUpdatedAtMs + 2_000L &&
-                !nHint.equals(uiName, ignoreCase = true) &&
-                uiDestSource != "watch_launched"
-            )
-
+        // Never let a notification hint overwrite an active UI or watch-launched destination.
+        // Only fall back to notification hint when we have no UI destination and the notification
+        // explicitly carried a HIGH-confidence final destination.
         val chosenQuery: String?
         val chosenDisplay: String?
         val chosenConf: DestinationHintConfidence
@@ -283,26 +278,19 @@ object MapsNavigationTracker {
         val chosenUpdatedAt: Long
 
         when {
-            !useNotifHighInsteadOfUi && uiQuery != null && uiName != null -> {
-                chosenQuery = uiQuery
-                chosenDisplay = uiName
-                chosenConf = DestinationHintConfidence.HIGH
-                chosenSrc = uiDestSource
-                chosenUpdatedAt = uiDestUpdatedAtMs
-            }
-            nHint != null && notifConfidence != DestinationHintConfidence.NONE -> {
-                chosenQuery = nHint
-                chosenDisplay = nHint
-                chosenConf = notifConfidence
-                chosenSrc = "notif"
-                chosenUpdatedAt = notifUpdatedAtMs
-            }
             uiQuery != null && uiName != null -> {
                 chosenQuery = uiQuery
                 chosenDisplay = uiName
                 chosenConf = DestinationHintConfidence.HIGH
                 chosenSrc = uiDestSource
                 chosenUpdatedAt = uiDestUpdatedAtMs
+            }
+            nHint != null && notifConfidence == DestinationHintConfidence.HIGH -> {
+                chosenQuery = nHint
+                chosenDisplay = nHint
+                chosenConf = DestinationHintConfidence.HIGH
+                chosenSrc = "notif"
+                chosenUpdatedAt = notifUpdatedAtMs
             }
             else -> {
                 chosenQuery = null

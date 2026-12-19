@@ -151,6 +151,29 @@ object MapsNavigationParser {
         "to ",
     )
 
+    private val ROUTE_SUMMARY_PHRASES = listOf(
+        "via ",
+        "fastest route",
+        "best route",
+        "no tolls",
+        "tolls",
+        "heavy traffic",
+        "light traffic",
+        "typical traffic",
+        "similar eta",
+        "min slower",
+        "min faster",
+        "slower",
+        "faster",
+        "mostly flat",
+        "hwy ",
+    )
+
+    private val HIGHWAY_ONLY_REGEX = Regex(
+        """^(?:i|us|sr|cr|rt|hwy|route)\s*-?\s*\d+\s*[nsew]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val SEGMENT_SPLIT_REGEX = Regex("""[·•|—–\n]+""")
 
     fun parseNotificationTexts(
@@ -200,10 +223,10 @@ object MapsNavigationParser {
             }
         }
 
-        // 2) Middot/bullet summary segments on lines with ETA/distance (e.g. "14 min · 5.2 mi · 1:05 PM · Target")
+        // 2) Middot/bullet summary segments strictly on lines containing an ETA duration
+        //    (e.g. "14 min · 5.2 mi · 1:05 PM · Target", NEVER "400 ft · Main St")
         for (line in cleanedLines) {
-            val hasLineEta = ETA_REGEX.containsMatchIn(line) || DIST_CHECK_REGEX.containsMatchIn(line)
-            if (!hasLineEta && !line.contains('·') && !line.contains('•')) continue
+            if (!ETA_REGEX.containsMatchIn(line)) continue
             val segments = line.split(SEGMENT_SPLIT_REGEX)
             for (rawSeg in segments) {
                 val seg = rawSeg.trim().trim('(', ')', '"', '\'', '-', '·', '•')
@@ -219,27 +242,7 @@ object MapsNavigationParser {
             }
         }
 
-        // 3) Medium confidence: "toward <Street/Place>"
-        for (line in cleanedLines) {
-            val idx = line.indexOf("toward ", ignoreCase = true)
-            if (idx >= 0) {
-                val after = line.substring(idx + 7)
-                    .substringBefore('·')
-                    .substringBefore('•')
-                    .substringBefore('\n')
-                    .substringBefore(',')
-                    .trim()
-                if (after.length >= 2 && !isNoiseOrManeuver(after)) {
-                    return ParsedMapsNotification(
-                        isNavigation = true,
-                        destinationHint = after,
-                        confidence = DestinationHintConfidence.MEDIUM,
-                        remainingDistanceMeters = remainingDistM,
-                    )
-                }
-            }
-        }
-
+        // Do NOT extract "toward <street/highway>" — that is a next-turn cue, not the final destination.
         return ParsedMapsNotification(
             isNavigation = true,
             destinationHint = null,
@@ -272,6 +275,7 @@ object MapsNavigationParser {
 
         val cleanLower = candidate.lowercase(Locale.US)
         if (cleanLower in UI_CHROME_EXACT) return null
+        if (ROUTE_SUMMARY_PHRASES.any { cleanLower.contains(it) }) return null
         if (isEtaOrDistanceToken(candidate)) return null
         if (isNoiseOrManeuver(candidate)) return null
         return candidate
@@ -334,6 +338,8 @@ object MapsNavigationParser {
         val lower = trimmed.lowercase(Locale.US)
         if (lower in STATUS_EXACT) return true
         if (MANEUVER_PREFIXES.any { lower.startsWith(it) }) return true
+        if (ROUTE_SUMMARY_PHRASES.any { lower.contains(it) }) return true
+        if (HIGHWAY_ONLY_REGEX.matches(trimmed)) return true
         if (lower.startsWith("toward ")) return true
         if (lower.contains("your destination is")) return true
         if (lower.contains("searching for gps")) return true

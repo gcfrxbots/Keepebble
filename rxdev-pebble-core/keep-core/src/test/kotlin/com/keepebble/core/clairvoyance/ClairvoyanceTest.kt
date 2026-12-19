@@ -732,8 +732,32 @@ class ClairvoyanceTest {
             hasExitAction = true,
             isNavigationCategory = true,
         )
-        assertEquals("Market Street", toward.destinationHint)
-        assertEquals(DestinationHintConfidence.MEDIUM, toward.confidence)
+        assertEquals(null, toward.destinationHint)
+        assertEquals(DestinationHintConfidence.NONE, toward.confidence)
+
+        val stepDistOnly = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("400 ft · Main St", "0.3 mi · Broadway"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals(null, stepDistOnly.destinationHint)
+        assertEquals(DestinationHintConfidence.NONE, stepDistOnly.confidence)
+
+        val routeSummary = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("14 min · 5.2 mi · Fastest route · No tolls"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals(null, routeSummary.destinationHint)
+        assertEquals(DestinationHintConfidence.NONE, routeSummary.confidence)
+
+        val hwyOnly = MapsNavigationParser.parseNotificationTexts(
+            texts = listOf("14 min · 5.2 mi · I-95 N"),
+            hasExitAction = true,
+            isNavigationCategory = true,
+        )
+        assertEquals(null, hwyOnly.destinationHint)
+        assertEquals(DestinationHintConfidence.NONE, hwyOnly.confidence)
 
         // 4) Pure maneuvers don't masquerade as destination names
         val maneuverOnly = MapsNavigationParser.parseNotificationTexts(

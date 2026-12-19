@@ -36,13 +36,7 @@ static int find_range_index(uint16_t current_m) {
 }
 
 static bool use_phone_heading(const ClairvoyanceState *st) {
-  if (st->heading_mode == HEADING_PHONE && st->has_phone_heading) {
-    return true;
-  }
-  if (st->heading_mode == HEADING_AUTO_CAR && st->speed_tier >= 2 && st->has_phone_heading) {
-    return true;
-  }
-  return false;
+  return (st->heading_mode == HEADING_PHONE && st->has_phone_heading);
 }
 
 static void compass_heading_cb(CompassHeadingData heading) {
@@ -79,6 +73,7 @@ static void compass_heading_cb(CompassHeadingData heading) {
 
 static void on_phone_data_cb(void) {
   ClairvoyanceState *st = poi_store_get();
+  light_enable(st->keep_backlight);
   if (!s_manual_zoom) {
     compass_ui_sync_range(st->range_m);
   }
@@ -118,6 +113,11 @@ static void on_menu_save_parking_cb(void) {
   comm_send_save_parking();
 }
 
+static void on_menu_heading_mode_cb(uint8_t new_mode) {
+  poi_store_set_heading_mode(new_mode);
+  comm_send_set_heading_mode(new_mode);
+}
+
 static void on_menu_max_pois_cb(uint8_t new_max) {
   poi_store_set_max_pois(new_max);
   comm_send_set_max_pois(new_max);
@@ -149,8 +149,9 @@ static void select_up_cb(ClickRecognizerRef recognizer, void *context) {
   int32_t elapsed_ms = (int32_t)(up_sec - s_select_down_sec) * 1000 + ((int32_t)up_ms - (int32_t)s_select_down_ms);
   if (elapsed_ms < 450) {
     trigger_soft_tick_vibe();
-    compass_menu_show(on_menu_find_new_cb, on_menu_refresh_cb,
-                      on_menu_save_parking_cb, on_menu_max_pois_cb);
+    compass_menu_show(on_menu_find_new_cb, on_menu_save_parking_cb,
+                      on_menu_heading_mode_cb, on_menu_max_pois_cb,
+                      on_menu_refresh_cb);
   }
 }
 
@@ -232,7 +233,7 @@ static void init(void) {
     .unload = window_unload,
   });
   window_stack_push(s_window, true);
-  light_enable(true);
+  light_enable(poi_store_get()->keep_backlight);
   comm_send_start();
 }
 

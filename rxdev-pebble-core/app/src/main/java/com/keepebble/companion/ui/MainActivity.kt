@@ -622,6 +622,9 @@ private fun RxDevPebbleCoreApp(
                 onHeadingModeChange = { mode ->
                     clairvoyanceModule.updateSettings { it.copy(headingMode = mode) }
                 },
+                onToggleKeepBacklight = { keepOn ->
+                    clairvoyanceModule.updateSettings { it.copy(keepBacklightOn = keepOn) }
+                },
                 onMaxPoisChange = { count ->
                     clairvoyanceModule.updateSettings { it.copy(maxPois = count.coerceIn(6, 64)) }
                 },
@@ -2810,6 +2813,7 @@ private fun ClairvoyanceScreen(
     onRefreshNow: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onHeadingModeChange: (Int) -> Unit,
+    onToggleKeepBacklight: (Boolean) -> Unit,
     onMaxPoisChange: (Int) -> Unit,
     onToggleOsmFallback: (Boolean) -> Unit,
     onSaveApiKey: (String?) -> Unit,
@@ -2833,7 +2837,6 @@ private fun ClairvoyanceScreen(
     val headingModes = remember {
         listOf(
             ClairvoyanceProtocol.HEADING_WATCH.toInt() to "Watch",
-            ClairvoyanceProtocol.HEADING_AUTO_CAR.toInt() to "Auto (Car)",
             ClairvoyanceProtocol.HEADING_PHONE.toInt() to "Phone",
         )
     }
@@ -2977,17 +2980,39 @@ private fun ClairvoyanceScreen(
                             }
                         }
                         Text(
-                            text = when (settings.headingMode) {
-                                ClairvoyanceProtocol.HEADING_WATCH.toInt() ->
-                                    "Uses your watch compass (60 Hz fused) with true-north declination and soft auto-recalibration."
-                                ClairvoyanceProtocol.HEADING_AUTO_CAR.toInt() ->
-                                    "Uses watch compass on foot/bike, then switches to phone sensors above 15 mph to avoid car frame interference."
-                                else ->
-                                    "Streams stabilized phone rotation-vector heading to the watch."
+                            text = if (settings.headingMode == ClairvoyanceProtocol.HEADING_WATCH.toInt()) {
+                                "Uses your watch compass (60 Hz fused) with true-north declination and soft auto-recalibration."
+                            } else {
+                                "Streams stabilized phone rotation-vector heading to the watch."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = RxTextSecondary,
                         )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Keep Watch Backlight On", color = RxTextPrimary)
+                                Text(
+                                    "Keeps your Pebble screen lit while Clairvoyance is open",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RxTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = settings.keepBacklightOn,
+                                onCheckedChange = onToggleKeepBacklight,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = RxRed,
+                                ),
+                            )
+                        }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = RxBorder)
 

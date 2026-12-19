@@ -31,6 +31,7 @@ object ClairvoyanceProtocol {
     const val KEY_MAX_POIS: UInt = 10u
     const val KEY_POI_INDEX: UInt = 11u
     const val KEY_BATCH_APPEND: UInt = 12u
+    const val KEY_KEEP_BACKLIGHT: UInt = 13u
 
     // Watch -> Phone opcodes
     const val MSG_W2P_START: UByte = 1u
@@ -42,6 +43,7 @@ object ClairvoyanceProtocol {
     const val MSG_W2P_FIND_NEW: UByte = 7u
     const val MSG_W2P_SET_MAX_POIS: UByte = 8u
     const val MSG_W2P_SAVE_PARKING: UByte = 9u
+    const val MSG_W2P_SET_HEADING_MODE: UByte = 10u
 
     // Phone -> Watch opcodes
     const val MSG_P2W_POI_BATCH: UByte = 10u

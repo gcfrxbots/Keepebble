@@ -266,8 +266,11 @@ class ClairvoyanceModule(
 
     fun saveCurrentLocationAsParking() {
         scope.launch {
-            val loc = BluetoothParkingReceiver.captureBestParkingLocation(appContext, timeoutMs = 5_000L)
-                ?: getBestLastKnownLocation()
+            val loc = BluetoothParkingReceiver.captureBestParkingLocation(
+                context = appContext,
+                timeoutMs = 10_000L,
+                minSampleMs = 1_000L,
+            ) ?: getBestLastKnownLocation()
             if (loc != null) {
                 ParkingClearWorker.cancel(appContext)
                 val next = prefs.update { st ->
@@ -447,6 +450,18 @@ class ClairvoyanceModule(
             }
             ClairvoyanceProtocol.MSG_W2P_CLEAR_DEST -> clearDestination(exitMaps = true)
             ClairvoyanceProtocol.MSG_W2P_SAVE_PARKING -> saveCurrentLocationAsParking()
+            ClairvoyanceProtocol.MSG_W2P_SET_HEADING_MODE -> {
+                val rawMode = data.getUInt(ClairvoyanceProtocol.KEY_HEADING_MODE)?.toInt() ?: return
+                val normalized = if (rawMode == ClairvoyanceProtocol.HEADING_PHONE.toInt()) {
+                    ClairvoyanceProtocol.HEADING_PHONE.toInt()
+                } else {
+                    ClairvoyanceProtocol.HEADING_WATCH.toInt()
+                }
+                val updated = prefs.update { it.copy(headingMode = normalized) }
+                _uiState.update { it.copy(settings = updated) }
+                syncHeadingTrackerState(updated)
+                applyCurrentSelectionAndSend()
+            }
         }
     }
 
@@ -560,9 +575,7 @@ class ClairvoyanceModule(
 
     private fun syncHeadingTrackerState(settings: ClairvoyanceSettings) {
         val mode = settings.headingMode.toUByte()
-        val needsPhoneHeading = mode == ClairvoyanceProtocol.HEADING_PHONE ||
-            (mode == ClairvoyanceProtocol.HEADING_AUTO_CAR && activeSpeedTier.code >= ClairvoyanceProtocol.SpeedTier.CAR.code)
-        if (watchOpen && needsPhoneHeading) {
+        if (watchOpen && mode == ClairvoyanceProtocol.HEADING_PHONE) {
             headingTracker.start()
         } else {
             headingTracker.stop()
@@ -1075,17 +1088,28 @@ class ClairvoyanceModule(
     ): ClairvoyanceProtocol.NearbyPoi? {
         val normDisplay = normalizePlaceQuery(displayName)
         val normQuery = normalizePlaceQuery(query)
+        if (normQuery == "home" || normQuery == "work") {
+            return null
+        }
 
         // 1) Fast exact/strong local cache match
         if (cachedCandidates.isNotEmpty()) {
             val relCached = ClairvoyanceProtocol.recalculateRelative(cachedCandidates, loc.latitude, loc.longitude)
             val cacheMatches = relCached.filter { cand ->
                 val normCand = normalizePlaceQuery(cand.name)
-                normCand.isNotEmpty() && (
+                val nameHit = normCand.isNotEmpty() && (
                     normCand == normDisplay ||
                         normCand == normQuery ||
                         (normDisplay.length >= 4 && (normCand.contains(normDisplay) || normDisplay.contains(normCand)))
                     )
+                if (!nameHit) return@filter false
+                if (expectedRouteDistanceMeters != null && expectedRouteDistanceMeters > 800) {
+                    val minDist = (expectedRouteDistanceMeters * 0.25).toInt()
+                    val maxDist = (expectedRouteDistanceMeters * 1.35 + 600.0).toInt()
+                    cand.distanceMeters in minDist..maxDist
+                } else {
+                    true
+                }
             }
             if (cacheMatches.isNotEmpty()) {
                 val pick = MapsNavigationParser.pickBestDestinationCandidate(
@@ -1449,7 +1473,9 @@ class ClairvoyanceModule(
         headingMode: UByte,
         pois: List<ClairvoyanceProtocol.NearbyPoi>,
     ) = batchSendMutex.withLock {
-        val currentMaxPois = prefs.load().maxPois.coerceIn(6, ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
+        val currentSettings = prefs.load()
+        val currentMaxPois = currentSettings.maxPois.coerceIn(6, ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
+        val keepBacklightByte: UByte = if (currentSettings.keepBacklightOn) 1u else 0u
         lastSentPois = pois.take(ClairvoyanceProtocol.MAX_POIS_PROTOCOL)
         val chunks = ClairvoyanceProtocol.packPoiBatches(lastSentPois, maxBytesPerChunk = ClairvoyanceProtocol.MAX_BATCH_BYTES)
         for ((idx, chunkBytes) in chunks.withIndex()) {
@@ -1460,6 +1486,7 @@ class ClairvoyanceModule(
                 ClairvoyanceProtocol.KEY_SPEED_TIER to PebbleDictionaryItem.UInt8(tier.code),
                 ClairvoyanceProtocol.KEY_HEADING_MODE to PebbleDictionaryItem.UInt8(headingMode),
                 ClairvoyanceProtocol.KEY_MAX_POIS to PebbleDictionaryItem.UInt8(currentMaxPois.toUByte()),
+                ClairvoyanceProtocol.KEY_KEEP_BACKLIGHT to PebbleDictionaryItem.UInt8(keepBacklightByte),
                 ClairvoyanceProtocol.KEY_BATCH_APPEND to PebbleDictionaryItem.UInt8(if (idx == 0) 0u else 1u),
                 ClairvoyanceProtocol.KEY_POI_BATCH to PebbleDictionaryItem.Bytes(chunkBytes),
             )
@@ -1473,9 +1500,7 @@ class ClairvoyanceModule(
     private suspend fun sendPhoneHeadingIfNeeded(headingDeg: Int) {
         if (!watchOpen) return
         val mode = prefs.load().headingMode.toUByte()
-        val shouldSend = mode == ClairvoyanceProtocol.HEADING_PHONE ||
-            (mode == ClairvoyanceProtocol.HEADING_AUTO_CAR && activeSpeedTier.code >= ClairvoyanceProtocol.SpeedTier.CAR.code)
-        if (!shouldSend) return
+        if (mode != ClairvoyanceProtocol.HEADING_PHONE) return
 
         val dict: PebbleDictionary = mapOf(
             ClairvoyanceProtocol.KEY_MSG_TYPE to PebbleDictionaryItem.UInt8(ClairvoyanceProtocol.MSG_P2W_HEADING),

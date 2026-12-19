@@ -1,13 +1,26 @@
 #include "poi_store.h"
+#include <pebble.h>
 #include <string.h>
 
+#define PERSIST_KEY_BACKLIGHT    1
+#define PERSIST_KEY_HEADING_MODE 2
+
 static ClairvoyanceState s_state;
+
+static uint8_t normalize_heading_mode(uint8_t mode) {
+  return (mode == HEADING_PHONE) ? HEADING_PHONE : HEADING_WATCH;
+}
 
 void poi_store_init(void) {
   memset(&s_state, 0, sizeof(s_state));
   s_state.range_m = 500;
   s_state.speed_tier = 0;
-  s_state.heading_mode = HEADING_WATCH;
+  s_state.heading_mode = persist_exists(PERSIST_KEY_HEADING_MODE)
+      ? normalize_heading_mode((uint8_t)persist_read_int(PERSIST_KEY_HEADING_MODE))
+      : HEADING_WATCH;
+  s_state.keep_backlight = persist_exists(PERSIST_KEY_BACKLIGHT)
+      ? persist_read_bool(PERSIST_KEY_BACKLIGHT)
+      : true;
   s_state.max_pois = 24;
   s_state.status_code = STATUS_SEARCHING;
   strncpy(s_state.status_text, "Scanning nearby...", sizeof(s_state.status_text) - 1);
@@ -80,12 +93,27 @@ void poi_store_set_max_pois(uint8_t max_pois) {
   s_state.max_pois = max_pois;
 }
 
+void poi_store_set_heading_mode(uint8_t heading_mode) {
+  uint8_t norm = normalize_heading_mode(heading_mode);
+  if (s_state.heading_mode != norm || !persist_exists(PERSIST_KEY_HEADING_MODE)) {
+    s_state.heading_mode = norm;
+    persist_write_int(PERSIST_KEY_HEADING_MODE, norm);
+  }
+}
+
+void poi_store_set_keep_backlight(bool enabled) {
+  if (s_state.keep_backlight != enabled || !persist_exists(PERSIST_KEY_BACKLIGHT)) {
+    s_state.keep_backlight = enabled;
+    persist_write_bool(PERSIST_KEY_BACKLIGHT, enabled);
+  }
+}
+
 void poi_store_set_state(int16_t declination_deg, uint16_t range_m,
                          uint8_t speed_tier, uint8_t heading_mode) {
   s_state.declination_deg = declination_deg;
   s_state.range_m = (range_m >= 50) ? range_m : 500;
   s_state.speed_tier = speed_tier;
-  s_state.heading_mode = heading_mode;
+  poi_store_set_heading_mode(heading_mode);
 }
 
 void poi_store_set_phone_heading(uint16_t heading_deg) {

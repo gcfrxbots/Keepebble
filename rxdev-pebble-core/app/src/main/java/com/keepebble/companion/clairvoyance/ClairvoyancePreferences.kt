@@ -7,6 +7,7 @@ import com.keepebble.core.clairvoyance.ClairvoyanceProtocol
 data class ClairvoyanceSettings(
     val enabled: Boolean = true,
     val headingMode: Int = ClairvoyanceProtocol.HEADING_WATCH.toInt(),
+    val keepBacklightOn: Boolean = true,
     val maxPois: Int = 24,
     val useOsmFallback: Boolean = true,
     val priorityOrderIds: List<String> = ClairvoyanceProtocol.PoiCategory.DEFAULT_ORDER.map { it.id },
@@ -63,10 +64,16 @@ class ClairvoyancePreferences(context: Context) {
         } else {
             null
         }
+        val rawHeadingMode = prefs.getInt(KEY_HEADING_MODE, ClairvoyanceProtocol.HEADING_WATCH.toInt())
+        val normalizedHeadingMode = if (rawHeadingMode == ClairvoyanceProtocol.HEADING_PHONE.toInt()) {
+            ClairvoyanceProtocol.HEADING_PHONE.toInt()
+        } else {
+            ClairvoyanceProtocol.HEADING_WATCH.toInt()
+        }
         return ClairvoyanceSettings(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
-            headingMode = prefs.getInt(KEY_HEADING_MODE, ClairvoyanceProtocol.HEADING_WATCH.toInt())
-                .coerceIn(0, 2),
+            headingMode = normalizedHeadingMode,
+            keepBacklightOn = prefs.getBoolean(KEY_KEEP_BACKLIGHT, true),
             maxPois = prefs.getInt(KEY_MAX_POIS, 24).coerceIn(6, 64),
             useOsmFallback = prefs.getBoolean(KEY_USE_OSM_FALLBACK, true),
             priorityOrderIds = ClairvoyanceSettings.normalizePriorityIds(rawOrder),
@@ -82,8 +89,13 @@ class ClairvoyancePreferences(context: Context) {
     fun update(transform: (ClairvoyanceSettings) -> ClairvoyanceSettings): ClairvoyanceSettings {
         val rawNext = transform(load())
         val normalizedOrder = ClairvoyanceSettings.normalizePriorityIds(rawNext.priorityOrderIds)
+        val normalizedHeadingMode = if (rawNext.headingMode == ClairvoyanceProtocol.HEADING_PHONE.toInt()) {
+            ClairvoyanceProtocol.HEADING_PHONE.toInt()
+        } else {
+            ClairvoyanceProtocol.HEADING_WATCH.toInt()
+        }
         val next = rawNext.copy(
-            headingMode = rawNext.headingMode.coerceIn(0, 2),
+            headingMode = normalizedHeadingMode,
             maxPois = rawNext.maxPois.coerceIn(6, 64),
             priorityOrderIds = normalizedOrder,
             parkingBtAddress = rawNext.parkingBtAddress?.trim()?.takeIf { it.isNotEmpty() },
@@ -92,6 +104,7 @@ class ClairvoyancePreferences(context: Context) {
         val editor = prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putInt(KEY_HEADING_MODE, next.headingMode)
+            .putBoolean(KEY_KEEP_BACKLIGHT, next.keepBacklightOn)
             .putInt(KEY_MAX_POIS, next.maxPois)
             .putBoolean(KEY_USE_OSM_FALLBACK, next.useOsmFallback)
             .putString(KEY_PRIORITY_ORDER, normalizedOrder.joinToString(","))
@@ -118,6 +131,7 @@ class ClairvoyancePreferences(context: Context) {
         private const val PREFS_NAME = "rxdev_clairvoyance_prefs"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_HEADING_MODE = "heading_mode"
+        private const val KEY_KEEP_BACKLIGHT = "keep_backlight_on"
         private const val KEY_MAX_POIS = "max_pois"
         private const val KEY_USE_OSM_FALLBACK = "use_osm_fallback"
         private const val KEY_PRIORITY_ORDER = "priority_order"

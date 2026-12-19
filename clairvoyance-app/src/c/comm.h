@@ -19,3 +19,4 @@ void comm_send_clear_dest(void);
 void comm_send_find_new(void);
 void comm_send_set_max_pois(uint8_t max_pois);
 void comm_send_save_parking(void);
+void comm_send_set_heading_mode(uint8_t heading_mode);

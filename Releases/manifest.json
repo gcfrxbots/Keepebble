@@ -2,15 +2,15 @@
     "schemaVersion":  1,
     "repo":  "gcfrxbots/rxdev-pebble-core",
     "branch":  "main",
-    "updatedAtUtc":  "2026-12-18T17:49:29Z",
+    "updatedAtUtc":  "2026-12-18T21:08:36Z",
     "core":  {
-                 "versionCode":  16,
-                 "versionName":  "1.10.3",
+                 "versionCode":  17,
+                 "versionName":  "1.10.4",
                  "file":  "rxdev-pebble-core.apk",
                  "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/rxdev-pebble-core.apk",
-                 "sha256":  "0f00192f160e8c228884e390b1e86e34009ee734824e6d7ca762730f1d26cc42",
+                 "sha256":  "a1de96e81523c26dad806e6cc75d29bb7ba68ec0049f4a40e857ccb93a288732",
                  "sizeBytes":  13479246,
-                 "notes":  "v1.10.3: Live Google Maps navigation destination sync via Notification + Accessibility UI + Google Places/Photon text search"
+                 "notes":  "v1.10.4: Fix Google Maps final destination targeting, high-accuracy parked car GPS, backlight toggle, remove Car compass"
              },
     "watchapps":  [
                       {
@@ -48,15 +48,15 @@
                           "id":  "clairvoyance",
                           "name":  "Clairvoyance",
                           "watchappUuid":  "a16c4032-9d5f-4b8c-9e70-3f0c5b9d4003",
-                          "version":  "1.7.1",
+                          "version":  "1.8.0",
                           "platforms":  [
                                             "emery"
                                         ],
                           "file":  "clairvoyance.pbw",
                           "downloadUrl":  "https://raw.githubusercontent.com/gcfrxbots/rxdev-pebble-core/main/Releases/clairvoyance.pbw",
-                          "sha256":  "ee19c251d9896d44627928698ef3bcaafc919833a1fb346d44b43505279a53af",
-                          "sizeBytes":  35006,
-                          "notes":  "Clairvoyance Skyrim compass release"
+                          "sha256":  "4c1975e411b63d1131b142e425795903890e650f2063f7404d9837e116a2fcb5",
+                          "sizeBytes":  36471,
+                          "notes":  "v1.8.0: Scrollable Skyrim menu, Watch/Phone compass toggle, Refresh at bottom, backlight setting sync"
                       }
                   ]
 }

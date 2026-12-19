@@ -143,6 +143,31 @@ class RxShutterAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun extractNodeOrChildText(node: AccessibilityNodeInfo): String? {
+        val directDesc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (directDesc.isNotEmpty()) return directDesc
+        val directText = node.text?.toString()?.trim().orEmpty()
+        if (directText.isNotEmpty()) return directText
+
+        val subQueue = ArrayDeque<AccessibilityNodeInfo>()
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { subQueue.addLast(it) }
+        }
+        var inspected = 0
+        while (subQueue.isNotEmpty() && inspected < 4) {
+            val child = subQueue.removeFirst()
+            inspected++
+            val cText = child.text?.toString()?.trim().orEmpty()
+            if (cText.isNotEmpty()) return cText
+            val cDesc = child.contentDescription?.toString()?.trim().orEmpty()
+            if (cDesc.isNotEmpty()) return cDesc
+            for (i in 0 until child.childCount) {
+                child.getChild(i)?.let { subQueue.addLast(it) }
+            }
+        }
+        return null
+    }
+
     private fun inspectMapsRoot(root: AccessibilityNodeInfo) {
         var hasActiveNavUi = false
         var hasRecenter = false
@@ -213,16 +238,26 @@ class RxShutterAccessibilityService : AccessibilityService() {
             }
 
             val isOriginField = viewId.contains("startpoint") || viewId.contains("origin")
-            if (!isOriginField) {
+            val isManeuverOrCue = viewId.contains("maneuver") ||
+                viewId.contains("turn") ||
+                viewId.contains("cue") ||
+                viewId.contains("step") ||
+                viewId.contains("lane") ||
+                viewId.contains("signpost") ||
+                viewId.contains("road") ||
+                viewId.contains("street") ||
+                viewId.contains("banner")
+
+            if (!isOriginField && !isManeuverOrCue) {
                 if (viewId.contains("directions_endpoint") || viewId.contains("destination")) {
-                    val cleaned = MapsNavigationParser.cleanUiDestinationText(desc.ifEmpty { text })
+                    val cleaned = MapsNavigationParser.cleanUiDestinationText(extractNodeOrChildText(node))
                     if (cleaned != null) {
                         if (directionsDest == null) directionsDest = cleaned
                         if (explicitNavDest == null) explicitNavDest = cleaned
                     }
                 }
                 if (viewId.contains("trip_title") || viewId.contains("arrival_title")) {
-                    val cleaned = MapsNavigationParser.cleanUiDestinationText(text.ifEmpty { desc })
+                    val cleaned = MapsNavigationParser.cleanUiDestinationText(extractNodeOrChildText(node))
                     if (cleaned != null && explicitNavDest == null) {
                         explicitNavDest = cleaned
                     }
@@ -240,11 +275,13 @@ class RxShutterAccessibilityService : AccessibilityService() {
                 }
             }
 
-            if (viewId.contains("place_title") ||
-                viewId.contains("search_omnibox_text_box") ||
-                (viewId.contains("title") && !viewId.contains("tab") && !viewId.contains("toolbar"))
+            if (!hasActiveNavUi && !isManeuverOrCue && (
+                    viewId.contains("place_title") ||
+                        viewId.contains("search_omnibox_text_box") ||
+                        (viewId.contains("title") && !viewId.contains("tab") && !viewId.contains("toolbar"))
+                    )
             ) {
-                val cleaned = MapsNavigationParser.cleanUiDestinationText(text.ifEmpty { desc })
+                val cleaned = MapsNavigationParser.cleanUiDestinationText(extractNodeOrChildText(node))
                 if (cleaned != null && placeTitle == null) {
                     placeTitle = cleaned
                 }
